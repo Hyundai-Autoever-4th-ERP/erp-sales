@@ -58,7 +58,7 @@ public class GlobalExceptionHandler {
         return toResponse(ErrorCode.RESOURCE_NOT_FOUND);
     }
 
-    // 지원하지 않는 HTTP 메서드 (예: DELETE /api/v1/vendors/VD-001) → 405
+    // 지원하지 않는 HTTP 메서드 (예: 조회만 되는 주소에 DELETE 요청) → 405
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiResult<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
         return toResponse(ErrorCode.METHOD_NOT_ALLOWED);

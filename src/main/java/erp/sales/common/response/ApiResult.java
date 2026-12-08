@@ -6,7 +6,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 // 모든 API 응답의 공통 모양 (팀 공통 형식)
 // 성공 -> {"success": true, "data": {...}, "error": null}
-// 실패 -> {"success": false, "data": null, "error": {"code": "VENDOR_NOT_FOUND", "message": "공급사를 찾을 수 없습니다."}}
+// 실패 -> {"success": false, "data": null, "error": {"code": "INVALID_REQUEST", "message": "요청 값이 올바르지 않습니다."}}
 public record ApiResult<T>(
         @Schema(description = "요청 성공 여부", example = "true")
         boolean success,

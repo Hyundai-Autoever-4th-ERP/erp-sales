@@ -7,8 +7,8 @@ import java.util.List;
 
 // 목록의 한 페이지
 /*
-ex) 공급사가 100곳이고 ?page=0&size=20으로 요청하면
-content: 1 ~ 20번째 공급사 20곳
+ex) 발주 요청서가 100건이고 ?page=0&size=20으로 요청하면
+content: 1 ~ 20번째 요청서 20건
 totalElements: 100
 totalPages: 5
 */
