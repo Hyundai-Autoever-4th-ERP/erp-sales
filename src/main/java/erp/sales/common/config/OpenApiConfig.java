@@ -2,6 +2,8 @@ package erp.sales.common.config;
 
 import erp.sales.common.auth.RequireRoles;
 import erp.sales.common.error.ErrorCode;
+import erp.sales.common.response.ApiResult;
+import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.media.Content;
@@ -26,12 +28,16 @@ public class OpenApiConfig {
     // Authorize 버튼: 액세스 토큰을 한 번 넣으면 모든 요청의 Authorization 헤더에 붙는다
     @Bean
     public OpenAPI openAPI() {
+        Components components = new Components().addSecuritySchemes(BEARER_AUTH, new SecurityScheme()
+                .type(SecurityScheme.Type.HTTP)
+                .scheme("bearer")
+                .bearerFormat("JWT")
+                .description("Auth 서비스 로그인으로 받은 액세스 토큰"));
+        // 401·403 응답 문서가 가리키는 공통 응답 스키마 (API가 없어도 문서에 있도록 직접 등록)
+        ModelConverters.getInstance(true).read(ApiResult.class).forEach(components::addSchemas);
+
         return new OpenAPI()
-                .components(new Components().addSecuritySchemes(BEARER_AUTH, new SecurityScheme()
-                        .type(SecurityScheme.Type.HTTP)
-                        .scheme("bearer")
-                        .bearerFormat("JWT")
-                        .description("Auth 서비스 로그인으로 받은 액세스 토큰")))
+                .components(components)
                 .addSecurityItem(new SecurityRequirement().addList(BEARER_AUTH));
     }
 
