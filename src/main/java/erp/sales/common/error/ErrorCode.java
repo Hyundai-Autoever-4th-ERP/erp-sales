@@ -27,6 +27,7 @@ public enum ErrorCode {
     // 부품
     ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "부품을 찾을 수 없습니다."),
     ITEM_INACTIVE(HttpStatus.CONFLICT, "거래가 중단된 부품입니다."),
+    ITEM_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "부품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."),
 
     // 발주 요청서
     SALES_ORDER_NUMBER_CONFLICT(HttpStatus.CONFLICT, "다른 요청서와 요청 번호가 겹쳤습니다. 다시 시도해 주세요.");
