@@ -118,6 +118,53 @@ class SalesOrderQueryIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
     }
 
+    @Test
+    @DisplayName("본사 KPI는 모든 지점의 상태별 건수와 지연 건수를 센다")
+    void kpi_hq() throws Exception {
+        saveKpiOrders();
+
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(6))
+                .andExpect(jsonPath("$.data.requested").value(2))
+                .andExpect(jsonPath("$.data.approved").value(1))
+                .andExpect(jsonPath("$.data.shipped").value(2))
+                .andExpect(jsonPath("$.data.delayed").value(2));
+    }
+
+    @Test
+    @DisplayName("지점 KPI는 자기 지점 요청서만 센다")
+    void kpi_branch() throws Exception {
+        saveKpiOrders();
+
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, branch("WH-BR-001")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(4))
+                .andExpect(jsonPath("$.data.requested").value(1))
+                .andExpect(jsonPath("$.data.approved").value(1))
+                .andExpect(jsonPath("$.data.shipped").value(1))
+                .andExpect(jsonPath("$.data.delayed").value(2));
+    }
+
+    @Test
+    @DisplayName("요청서가 없으면 KPI는 모두 0이다")
+    void kpi_empty() throws Exception {
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(0))
+                .andExpect(jsonPath("$.data.delayed").value(0));
+    }
+
+    private void saveKpiOrders() {
+        save("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, TODAY.minusDays(1), SalesOrderPriority.NORMAL);
+        save("SO-2026-0002", "WH-BR-001", SalesOrderStatus.APPROVED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+        save("SO-2026-0003", "WH-BR-001", SalesOrderStatus.SHIPPED, TODAY.minusDays(2), SalesOrderPriority.NORMAL);
+        save("SO-2026-0004", "WH-BR-001", SalesOrderStatus.RECEIVED, TODAY.minusDays(5), SalesOrderPriority.NORMAL);
+        save("SO-2026-0005", "WH-BR-001", SalesOrderStatus.REJECTED, TODAY.minusDays(1), SalesOrderPriority.NORMAL);
+        save("SO-2026-0006", "WH-BR-002", SalesOrderStatus.REQUESTED, TODAY.plusDays(1), SalesOrderPriority.NORMAL);
+        save("SO-2026-0007", "WH-BR-002", SalesOrderStatus.SHIPPED, TODAY, SalesOrderPriority.NORMAL);
+    }
+
     private void save(String soNumber, String branchCode, SalesOrderStatus status, LocalDate deliveryDate,
                       SalesOrderPriority priority) {
         salesOrderRepository.saveAndFlush(SalesOrder.request(soNumber, branchCode, null, "BR001", "이상철",

@@ -8,6 +8,7 @@ import erp.sales.common.error.ErrorCode;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
+import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -82,6 +84,11 @@ public class SalesOrderService {
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
+    // KPI 요약 (SO-01·SO-04 상단 카드). 지점 사용자는 자기 지점만, 본사·관리자는 전체
+    public SalesOrderKpiResponse getKpi(AuthUser user) {
+        return salesOrderRepository.summarize(branchScope(user), today());
+    }
+
     // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)
     // 지점 사용자인데 지점 코드가 없으면 null(전체)이 되지 않게 403
     private String branchScope(AuthUser user) {
@@ -92,6 +99,11 @@ public class SalesOrderService {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return user.tenancyCode();
+    }
+
+    // 업무 기준 오늘 (지연 판정 기준)
+    private LocalDate today() {
+        return LocalDate.now(clock.withZone(BUSINESS_ZONE));
     }
 
     // 같은 SKU가 두 줄이면 400 (부품을 조회하기 전에 확인해야 없는·거래 중단 SKU를 두 줄 보내도 404·409가 아니라 400이 된다)

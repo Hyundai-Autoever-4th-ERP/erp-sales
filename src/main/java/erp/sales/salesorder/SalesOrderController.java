@@ -5,6 +5,7 @@ import erp.sales.common.response.ApiResult;
 import erp.sales.salesorder.docs.SalesOrderApi;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
+import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,5 +34,11 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ApiResult<SalesOrderDetailResponse> getSalesOrder(AuthUser user, String soNumber) {
         return ApiResult.success(salesOrderService.getSalesOrder(soNumber, user));
+    }
+
+    // KPI 요약 (SO-01·SO-04 상단 카드)
+    @Override
+    public ApiResult<SalesOrderKpiResponse> getKpi(AuthUser user) {
+        return ApiResult.success(salesOrderService.getKpi(user));
     }
 }

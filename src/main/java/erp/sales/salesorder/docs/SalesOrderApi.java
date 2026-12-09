@@ -7,6 +7,7 @@ import erp.sales.common.auth.Role;
 import erp.sales.common.response.ApiResult;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
+import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.headers.Header;
@@ -110,6 +111,25 @@ public interface SalesOrderApi {
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
             @PathVariable("soNumber") String soNumber);
 
+    @Operation(summary = "지점 발주 요청서 KPI 요약", description = """
+            목록 화면 상단 카드의 건수를 조회합니다. (화면 SO-01 본사, SO-04 지점)
+
+            **허용 역할**: ADMIN, HQ_MANAGER, HQ_STAFF, BRANCH_MANAGER, BRANCH_STAFF
+
+            **동작 규칙**
+            - 본사·관리자는 전체 지점, 지점 사용자는 **자기 지점** 요청서만 셉니다.
+            - 목록의 검색 조건과 상관없는 전체 현황입니다.
+            - `activeTotal`: 거절을 뺀 전체
+            - `requested`: 승인 대기, `approved`: 출고 대기, `shipped`: 배송 중(지점 화면의 도착 대기)
+            - `delayed`: 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은 요청서 (승인 대기·출고 대기·배송 중에 포함)
+            """)
+    @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = KPI_RESPONSE)))
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER, Role.HQ_STAFF, Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @GetMapping("/summary")
+    ApiResult<SalesOrderKpiResponse> getKpi(@Parameter(hidden = true) @CurrentUser AuthUser user);
+
     // 요청 예시
     String CREATE_REQUEST = """
             {
@@ -204,5 +224,18 @@ public interface SalesOrderApi {
                 "code": "ITEM_SERVICE_UNAVAILABLE",
                 "message": "부품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
               }
+            }""";
+
+    String KPI_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "activeTotal": 6,
+                "requested": 2,
+                "approved": 1,
+                "shipped": 2,
+                "delayed": 2
+              },
+              "error": null
             }""";
 }
