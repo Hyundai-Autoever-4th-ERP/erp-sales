@@ -30,6 +30,7 @@ class HttpItemClientTest {
     AtomicInteger calls = new AtomicInteger();
     AtomicReference<String> receivedAuthorization = new AtomicReference<>();
     AtomicReference<String> receivedQuery = new AtomicReference<>();
+    AtomicReference<String> receivedRawQuery = new AtomicReference<>();
     AtomicInteger responseStatus = new AtomicInteger(200);
     AtomicReference<String> responseBody = new AtomicReference<>("");
 
@@ -40,6 +41,7 @@ class HttpItemClientTest {
             calls.incrementAndGet();
             receivedAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             receivedQuery.set(exchange.getRequestURI().getQuery());
+            receivedRawQuery.set(exchange.getRequestURI().getRawQuery());
             byte[] bytes = responseBody.get().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(responseStatus.get(), bytes.length == 0 ? -1 : bytes.length);
@@ -80,6 +82,33 @@ class HttpItemClientTest {
         assertThat(items.get("OIL-FLT-001").name()).isEqualTo("오일필터");
         assertThat(items.get("OIL-FLT-001").unitPrice()).isEqualByComparingTo("3200");
         assertThat(items.get("WPR-BLD-22").active()).isFalse();
+    }
+
+    @Test
+    @DisplayName("SKU의 +, & 같은 문자를 인코딩해서 그대로 전달한다")
+    void encodesSpecialCharacters() {
+        responseBody.set("""
+                {"success": true, "data": {"content": []}, "error": null}
+                """);
+
+        itemClient.findBySkus(List.of("PAD+A", "B&C"));
+
+        assertThat(receivedRawQuery.get()).isEqualTo("skus=PAD%2BA%2CB%26C&size=100");
+        assertThat(receivedQuery.get()).isEqualTo("skus=PAD+A,B&C&size=100");
+    }
+
+    @Test
+    @DisplayName("Item 단가의 소수 자릿수를 그대로 읽는다")
+    void keepsUnitPriceScale() {
+        responseBody.set("""
+                {"success": true, "data": {"content": [
+                  {"sku": "OIL-FLT-001", "name": "오일필터", "unitPrice": 12.345, "active": true}
+                ]}, "error": null}
+                """);
+
+        Map<String, ItemInfo> items = itemClient.findBySkus(List.of("OIL-FLT-001"));
+
+        assertThat(items.get("OIL-FLT-001").unitPrice()).isEqualTo("12.345");
     }
 
     @Test

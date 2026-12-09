@@ -63,10 +63,11 @@ public class HttpItemClient implements ItemClient {
     private List<ItemRow> fetch(List<String> skus) {
         try {
             ItemListResponse response = restClient.get()
+                    // SKU는 URI 변수로 넘겨 +, &, % 같은 문자까지 인코딩한다 (값을 그대로 넣으면 +가 공백으로 바뀐다)
                     .uri(uri -> uri.path("/api/v1/items")
-                            .queryParam("skus", String.join(",", skus))
+                            .queryParam("skus", "{skus}")
                             .queryParam("size", MAX_SKUS)
-                            .build())
+                            .build(String.join(",", skus)))
                     .header(HttpHeaders.AUTHORIZATION, currentAuthorization())
                     .retrieve()
                     .onStatus(status -> status.value() == 401, (request, res) -> {
