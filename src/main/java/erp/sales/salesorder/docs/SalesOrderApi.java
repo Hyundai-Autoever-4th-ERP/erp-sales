@@ -35,7 +35,7 @@ public interface SalesOrderApi {
             - 작성하면 바로 본사에 제출된 상태(`REQUESTED`, 승인 대기)가 됩니다.
             - **요청 지점과 요청자는 로그인 사용자 정보로 정해집니다.** 요청 본문으로 받지 않습니다.
             - 품목은 SKU와 수량만 보냅니다. 부품명·단가는 서버가 부품 정보에서 **지금 값**을 가져와 저장합니다.
-            - 품목은 1~100개, 수량은 1 이상, 같은 SKU는 한 줄로 합쳐서 보냅니다.
+            - 품목은 1~100개, 수량은 1 이상의 정수, 같은 SKU는 한 줄로 합쳐서 보냅니다. SKU에는 쉼표(,)를 쓸 수 없습니다.
             - 요청 번호는 `SO-{연도}-{순번}`으로 자동 부여됩니다. (순번은 0001부터, 9999 다음은 10000)
             - 성공하면 `Location` 헤더에 새 요청서의 주소가 담깁니다.
             """)
@@ -47,8 +47,8 @@ public interface SalesOrderApi {
     @ApiResponse(responseCode = "400", description = """
             요청 값 오류
             - 필수값 누락 (`lines`, 품목의 `sku`·`quantity`)
-            - 품목 0개 또는 100개 초과, 수량 1 미만
-            - 같은 SKU가 두 줄
+            - 품목 0개 또는 100개 초과, 수량 1 미만 또는 소수 (예: 1.9)
+            - SKU에 쉼표 포함, 같은 SKU가 두 줄
             - 비고 500자 초과, JSON 형식 오류
             """,
             content = @Content(mediaType = "application/json",
@@ -65,6 +65,10 @@ public interface SalesOrderApi {
                             @ExampleObject(name = "거래 중단 부품", value = ITEM_INACTIVE),
                             @ExampleObject(name = "요청 번호 충돌", value = SALES_ORDER_NUMBER_CONFLICT)
                     }))
+    @ApiResponse(responseCode = "503", description = "부품 서비스 장애·응답 지연으로 부품 정보를 불러오지 못함 (잠시 후 다시 요청)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = ITEM_SERVICE_UNAVAILABLE)))
     @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @PostMapping
     ResponseEntity<ApiResult<SalesOrderDetailResponse>> createSalesOrder(
@@ -143,6 +147,16 @@ public interface SalesOrderApi {
               "error": {
                 "code": "SALES_ORDER_NUMBER_CONFLICT",
                 "message": "다른 요청서와 요청 번호가 겹쳤습니다. 다시 시도해 주세요."
+              }
+            }""";
+
+    String ITEM_SERVICE_UNAVAILABLE = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "ITEM_SERVICE_UNAVAILABLE",
+                "message": "부품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
               }
             }""";
 }
