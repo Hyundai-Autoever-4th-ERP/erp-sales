@@ -40,26 +40,38 @@ public class SalesOrderLine {
     @Column(nullable = false)
     private BigDecimal unitPriceSnapshot;
 
+    // 작성 시점 단위 (Item 마스터 단위, 예: EA·SET)
+    private String unitSnapshot;
+
     // 요청 수량
     @Column(nullable = false)
     private int quantity;
 
+    // 우선순위 (긴급·일반, enum 이름을 문자열로 저장)
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private SalesOrderPriority priority;
+
     // 생성 메서드만 열어 두고 생성자는 private로 막기
-    private SalesOrderLine(SalesOrder salesOrder, int lineNo, String sku,
-                           String nameSnapshot, BigDecimal unitPriceSnapshot, int quantity) {
+    private SalesOrderLine(SalesOrder salesOrder, int lineNo, String sku, String nameSnapshot, String unitSnapshot,
+                           BigDecimal unitPriceSnapshot, int quantity, SalesOrderPriority priority) {
         this.salesOrder = salesOrder;
         this.lineNo = lineNo;
         this.sku = sku;
         this.nameSnapshot = nameSnapshot;
+        this.unitSnapshot = unitSnapshot;
         this.unitPriceSnapshot = unitPriceSnapshot;
         this.quantity = quantity;
+        this.priority = priority;
     }
 
     // 요청서 작성 시 SalesOrder에서만 호출한다 (같은 패키지 안에서만 사용)
     static SalesOrderLine create(SalesOrder salesOrder, int lineNo, RequestLine requestLine) {
         validate(requestLine);
-        return new SalesOrderLine(salesOrder, lineNo, requestLine.sku(),
-                requestLine.name(), requestLine.unitPrice(), requestLine.quantity());
+        // 우선순위를 고르지 않으면 일반
+        SalesOrderPriority priority = requestLine.priority() == null ? SalesOrderPriority.NORMAL : requestLine.priority();
+        return new SalesOrderLine(salesOrder, lineNo, requestLine.sku(), requestLine.name(), requestLine.unit(),
+                requestLine.unitPrice(), requestLine.quantity(), priority);
     }
 
     // 수량은 1 이상, 단가는 0 이상 (DB CHECK 제약과 같은 규칙)
@@ -69,5 +81,10 @@ public class SalesOrderLine {
                 || requestLine.unitPrice().signum() < 0) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+    }
+
+    // 긴급 품목인지
+    public boolean isUrgent() {
+        return priority == SalesOrderPriority.URGENT;
     }
 }

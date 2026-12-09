@@ -36,4 +36,15 @@ CREATE TABLE IF NOT EXISTS sales_order_lines (
 -- 단가 스냅샷을 Item 단가(NUMERIC, 자릿수 제한 없음)와 같은 자릿수로 보관 (12.345가 12.35로 반올림되지 않게)
 ALTER TABLE sales_order_lines ALTER COLUMN unit_price_snapshot TYPE NUMERIC;
 
+-- 도착 희망일 (화면 SO-05 필수 값). 이 컬럼 추가 전에 만든 요청서는 요청일로 채운 뒤 필수로 바꾼다
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS requested_delivery_date DATE;
+UPDATE sales_orders SET requested_delivery_date = requested_at::date WHERE requested_delivery_date IS NULL;
+ALTER TABLE sales_orders ALTER COLUMN requested_delivery_date SET NOT NULL;
+
+-- 품목 우선순위 (URGENT 긴급 / NORMAL 일반). 기존 품목은 일반
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS priority VARCHAR(16) NOT NULL DEFAULT 'NORMAL';
+
+-- 품목 단위 (Item 마스터 단위 스냅샷, 예: EA·SET). 이 컬럼 추가 전에 만든 품목은 비어 있다
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS unit_snapshot VARCHAR(40);
+
 COMMIT;

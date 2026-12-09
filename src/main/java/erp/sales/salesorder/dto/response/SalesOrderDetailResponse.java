@@ -4,6 +4,7 @@ import erp.sales.salesorder.SalesOrder;
 import erp.sales.salesorder.SalesOrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -15,6 +16,8 @@ public record SalesOrderDetailResponse(
         String branchCode,
         @Schema(description = "상태 (REQUESTED: 승인 대기, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착)", example = "REQUESTED")
         SalesOrderStatus status,
+        @Schema(description = "긴급 요청서 여부 (긴급 품목이 하나라도 있으면 true)", example = "true")
+        boolean urgent,
         @Schema(description = "비고", example = "정비 대기 차량 2대", nullable = true)
         String note,
         @Schema(description = "요청자 사번", example = "BR001")
@@ -23,6 +26,8 @@ public record SalesOrderDetailResponse(
         String requestedByName,
         @Schema(description = "요청 시각", example = "2026-12-09T10:30:00")
         LocalDateTime requestedAt,
+        @Schema(description = "도착 희망일", example = "2026-12-16")
+        LocalDate requestedDeliveryDate,
         @Schema(description = "품목 목록 (라인 번호 순)")
         List<SalesOrderLineResponse> lines
 ) {
@@ -32,10 +37,12 @@ public record SalesOrderDetailResponse(
                 salesOrder.getSoNumber(),
                 salesOrder.getBranchCode(),
                 salesOrder.getStatus(),
+                salesOrder.isUrgent(),
                 salesOrder.getNote(),
                 salesOrder.getRequestedBy(),
                 salesOrder.getRequestedByName(),
                 salesOrder.getRequestedAt(),
+                salesOrder.getRequestedDeliveryDate(),
                 salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
     }
 }

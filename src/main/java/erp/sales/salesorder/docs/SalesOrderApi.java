@@ -34,7 +34,10 @@ public interface SalesOrderApi {
             **동작 규칙**
             - 작성하면 바로 본사에 제출된 상태(`REQUESTED`, 승인 대기)가 됩니다.
             - **요청 지점과 요청자는 로그인 사용자 정보로 정해집니다.** 요청 본문으로 받지 않습니다.
-            - 품목은 SKU와 수량만 보냅니다. 부품명·단가는 서버가 부품 정보에서 **지금 값**을 가져와 저장합니다.
+            - **도착 희망일**(`requestedDeliveryDate`)은 필수이며, 오늘(한국 시간)부터 60일 이후까지 고를 수 있습니다.
+            - 품목은 SKU와 수량, 우선순위만 보냅니다. 부품명·단위·단가는 서버가 부품 정보에서 **지금 값**을 가져와 저장합니다.
+            - 품목마다 **우선순위**(`priority`)를 `URGENT`(긴급) 또는 `NORMAL`(일반)로 고를 수 있습니다. 생략하면 `NORMAL`입니다.
+              긴급 품목이 하나라도 있으면 응답의 `urgent`가 `true`입니다.
             - 품목은 1~100개, 수량은 1 이상의 정수, 같은 SKU는 한 줄로 합쳐서 보냅니다. SKU에는 쉼표(,)를 쓸 수 없습니다.
             - 요청 번호는 `SO-{연도}-{순번}`으로 자동 부여됩니다. (순번은 0001부터, 9999 다음은 10000)
             - 성공하면 `Location` 헤더에 새 요청서의 주소가 담깁니다.
@@ -46,8 +49,10 @@ public interface SalesOrderApi {
                     examples = @ExampleObject(value = CREATE_RESPONSE)))
     @ApiResponse(responseCode = "400", description = """
             요청 값 오류
-            - 필수값 누락 (`lines`, 품목의 `sku`·`quantity`)
+            - 필수값 누락 (`requestedDeliveryDate`, `lines`, 품목의 `sku`·`quantity`)
+            - 도착 희망일이 오늘 이전이거나 60일 초과, 날짜 형식 오류
             - 품목 0개 또는 100개 초과, 수량 1 미만 또는 소수 (예: 1.9)
+            - 우선순위가 `URGENT`·`NORMAL`이 아님
             - SKU에 쉼표 포함, 같은 SKU가 두 줄
             - 비고 500자 초과, JSON 형식 오류
             """,
@@ -82,9 +87,10 @@ public interface SalesOrderApi {
     // 요청 예시
     String CREATE_REQUEST = """
             {
+              "requestedDeliveryDate": "2026-12-16",
               "note": "정비 대기 차량 2대",
               "lines": [
-                { "sku": "OIL-FLT-001", "quantity": 10 },
+                { "sku": "OIL-FLT-001", "quantity": 10, "priority": "URGENT" },
                 { "sku": "BRK-PAD-FR-001", "quantity": 2 }
               ]
             }""";
@@ -97,13 +103,15 @@ public interface SalesOrderApi {
                 "soNumber": "SO-2026-0001",
                 "branchCode": "WH-BR-001",
                 "status": "REQUESTED",
+                "urgent": true,
                 "note": "정비 대기 차량 2대",
                 "requestedBy": "BR001",
                 "requestedByName": "이상철",
                 "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unitPrice": 3200.00, "quantity": 10 },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unitPrice": 38500.00, "quantity": 2 }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
                 ]
               },
               "error": null

@@ -82,6 +82,7 @@ class HttpItemClientTest {
         assertThat(items.get("OIL-FLT-001").name()).isEqualTo("오일필터");
         assertThat(items.get("OIL-FLT-001").unitPrice()).isEqualByComparingTo("3200");
         assertThat(items.get("WPR-BLD-22").active()).isFalse();
+        assertThat(items.get("OIL-FLT-001").unit()).isEqualTo("EA");
     }
 
     @Test

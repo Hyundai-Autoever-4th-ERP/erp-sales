@@ -13,6 +13,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -37,6 +38,8 @@ public class SalesOrderService {
     // 생성자 주입
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
+    // 현재 시각 (테스트에서 날짜를 고정할 수 있게 주입받는다)
+    private final Clock clock;
 
     // 요청서 작성: 바로 REQUESTED로 저장하고, 품목의 부품명·단가는 지금 Item 값을 복사한다
     // 요청 지점·요청자는 컨트롤러가 로그인 토큰에서 꺼내 넘겨준다
@@ -46,12 +49,15 @@ public class SalesOrderService {
         // 같은 SKU가 두 줄이면 400 (부품 조회 전에)
         validateUniqueSkus(request.lines());
 
+        // 도착 희망일이 오늘 ~ 60일 이후가 아니면 400 (부품 조회 전에)
+        LocalDateTime now = LocalDateTime.now(clock.withZone(BUSINESS_ZONE));
+        SalesOrder.validateDeliveryDate(now, request.requestedDeliveryDate());
+
         // 부품: 지금 이름·단가를 가져와 스냅샷으로 쓴다 (없으면 404, 거래 중단이면 409)
         List<RequestLine> requestLines = toRequestLines(request.lines());
 
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         SalesOrder salesOrder = SalesOrder.request(nextSoNumber(now.getYear()), branchCode, request.note(),
-                requestedBy, requestedByName, now, requestLines);
+                requestedBy, requestedByName, now, request.requestedDeliveryDate(), requestLines);
 
         try {
             // 바로 INSERT를 실행해서 요청 번호 UNIQUE 위반을 이 자리에서 잡는다
@@ -94,7 +100,7 @@ public class SalesOrderService {
         if (!item.active()) {
             throw new BusinessException(ErrorCode.ITEM_INACTIVE);
         }
-        return new RequestLine(item.sku(), item.name(), item.unitPrice(), line.quantity());
+        return new RequestLine(item.sku(), item.name(), item.unit(), item.unitPrice(), line.quantity(), line.priority());
     }
 
     // 다음 요청 번호 (해당 연도 가장 큰 순번 + 1)

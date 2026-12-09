@@ -7,6 +7,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -17,6 +18,9 @@ import java.util.List;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class SalesOrder {
+
+    // 도착 희망일은 요청일부터 최대 60일 이후까지 (화면 SO-05)
+    private static final int MAX_DELIVERY_DAYS = 60;
 
     // 요청서 ID
     @Id
@@ -45,6 +49,10 @@ public class SalesOrder {
     @Column(nullable = false)
     private LocalDateTime requestedAt;
 
+    // 도착 희망일 (지점이 고른 날짜, 지연 판정 기준)
+    @Column(nullable = false)
+    private LocalDate requestedDeliveryDate;
+
     // 비고
     private String note;
 
@@ -58,24 +66,27 @@ public class SalesOrder {
     private List<SalesOrderLine> lines = new ArrayList<>();
 
     // 생성 메서드만 열어 두고 생성자는 private로 막기
-    private SalesOrder(String soNumber, String branchCode, String note,
-                       String requestedBy, String requestedByName, LocalDateTime requestedAt) {
+    private SalesOrder(String soNumber, String branchCode, String note, String requestedBy, String requestedByName,
+                       LocalDateTime requestedAt, LocalDate requestedDeliveryDate) {
         this.soNumber = soNumber;
         this.branchCode = branchCode;
         this.note = note;
         this.requestedBy = requestedBy;
         this.requestedByName = requestedByName;
         this.requestedAt = requestedAt;
+        this.requestedDeliveryDate = requestedDeliveryDate;
         this.status = SalesOrderStatus.REQUESTED;
     }
 
     // 요청서 작성: 작성하면 바로 본사에 제출된 상태(REQUESTED), 품목은 적은 순서대로 라인 번호 1, 2, 3...
     public static SalesOrder request(String soNumber, String branchCode, String note,
                                      String requestedBy, String requestedByName, LocalDateTime requestedAt,
-                                     List<RequestLine> requestLines) {
+                                     LocalDate requestedDeliveryDate, List<RequestLine> requestLines) {
+        validateDeliveryDate(requestedAt, requestedDeliveryDate);
         validateLines(requestLines);
 
-        SalesOrder salesOrder = new SalesOrder(soNumber, branchCode, note, requestedBy, requestedByName, requestedAt);
+        SalesOrder salesOrder = new SalesOrder(soNumber, branchCode, note, requestedBy, requestedByName,
+                requestedAt, requestedDeliveryDate);
         for (int i = 0; i < requestLines.size(); i++) {
             salesOrder.lines.add(SalesOrderLine.create(salesOrder, i + 1, requestLines.get(i)));
         }
@@ -85,6 +96,22 @@ public class SalesOrder {
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다
     public List<SalesOrderLine> getLines() {
         return Collections.unmodifiableList(lines);
+    }
+
+    // 긴급 품목이 하나라도 있으면 긴급 요청서
+    public boolean isUrgent() {
+        return lines.stream().anyMatch(SalesOrderLine::isUrgent);
+    }
+
+    // 도착 희망일: 요청일 당일부터 60일 이후까지 (과거·60일 초과는 400)
+    // 서비스가 부품 조회 전에 먼저 부를 수 있게 같은 패키지에 열어 둔다
+    static void validateDeliveryDate(LocalDateTime requestedAt, LocalDate requestedDeliveryDate) {
+        LocalDate today = requestedAt.toLocalDate();
+        if (requestedDeliveryDate == null
+                || requestedDeliveryDate.isBefore(today)
+                || requestedDeliveryDate.isAfter(today.plusDays(MAX_DELIVERY_DAYS))) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
     }
 
     // 품목 규칙
