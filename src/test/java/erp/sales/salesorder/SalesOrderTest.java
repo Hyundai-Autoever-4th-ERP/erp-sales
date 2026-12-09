@@ -6,8 +6,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -17,24 +19,67 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SalesOrderTest {
 
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 10, 0);
+    private static final LocalDate TODAY = NOW.toLocalDate();
 
     @Test
     @DisplayName("요청서를 작성하면 REQUESTED 상태이고 품목은 적은 순서대로 라인 번호를 받는다")
     void request() {
-        SalesOrder salesOrder = request(List.of(
-                line("OIL-FLT-001", "오일필터", "3200", 10),
-                line("AIR-FLT-002", "에어필터", "4500", 5)));
+        SalesOrder salesOrder = request(TODAY.plusDays(7), List.of(
+                line("OIL-FLT-001", "오일필터", "EA", "3200", 10, SalesOrderPriority.URGENT),
+                line("BRK-PAD-FR-001", "브레이크 패드 (전륜)", "SET", "38500", 5, null)));
 
         assertThat(salesOrder.getSoNumber()).isEqualTo("SO-2026-0001");
         assertThat(salesOrder.getBranchCode()).isEqualTo("WH-BR-001");
         assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
         assertThat(salesOrder.getRequestedBy()).isEqualTo("BR001");
         assertThat(salesOrder.getRequestedAt()).isEqualTo(NOW);
+        assertThat(salesOrder.getRequestedDeliveryDate()).isEqualTo(TODAY.plusDays(7));
         assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getLineNo).containsExactly(1, 2);
-        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getSku).containsExactly("OIL-FLT-001", "AIR-FLT-002");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getSku).containsExactly("OIL-FLT-001", "BRK-PAD-FR-001");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getUnitSnapshot).containsExactly("EA", "SET");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getPriority)
+                .containsExactly(SalesOrderPriority.URGENT, SalesOrderPriority.NORMAL);
         assertThat(salesOrder.getLines().get(0).getNameSnapshot()).isEqualTo("오일필터");
         assertThat(salesOrder.getLines().get(0).getUnitPriceSnapshot()).isEqualByComparingTo("3200");
         assertThat(salesOrder.getLines().get(0).getQuantity()).isEqualTo(10);
+        assertThat(salesOrder.isUrgent()).isTrue();
+    }
+
+    @Test
+    @DisplayName("긴급 품목이 없으면 긴급 요청서가 아니다")
+    void request_notUrgent() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertThat(salesOrder.isUrgent()).isFalse();
+        assertThat(salesOrder.getLines().get(0).getPriority()).isEqualTo(SalesOrderPriority.NORMAL);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 60})
+    @DisplayName("도착 희망일은 요청일 당일부터 60일 이후까지 고를 수 있다")
+    void request_deliveryDateInRange(int days) {
+        SalesOrder salesOrder = request(TODAY.plusDays(days), List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertThat(salesOrder.getRequestedDeliveryDate()).isEqualTo(TODAY.plusDays(days));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 61})
+    @DisplayName("도착 희망일이 과거이거나 60일을 넘으면 INVALID_REQUEST")
+    void request_deliveryDateOutOfRange(int days) {
+        assertThatThrownBy(() -> request(TODAY.plusDays(days), List.of(line("OIL-FLT-001", "오일필터", "3200", 1))))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.INVALID_REQUEST);
+    }
+
+    @Test
+    @DisplayName("도착 희망일이 없으면 INVALID_REQUEST")
+    void request_noDeliveryDate() {
+        assertThatThrownBy(() -> request(null, List.of(line("OIL-FLT-001", "오일필터", "3200", 1))))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.INVALID_REQUEST);
     }
 
     @ParameterizedTest
@@ -74,11 +119,21 @@ class SalesOrderTest {
     }
 
     private SalesOrder request(List<RequestLine> lines) {
-        return SalesOrder.request("SO-2026-0001", "WH-BR-001", "급함", "BR001", "이상철", NOW, lines);
+        return request(TODAY.plusDays(7), lines);
+    }
+
+    private SalesOrder request(LocalDate requestedDeliveryDate, List<RequestLine> lines) {
+        return SalesOrder.request("SO-2026-0001", "WH-BR-001", "급함", "BR001", "이상철", NOW,
+                requestedDeliveryDate, lines);
     }
 
     private RequestLine line(String sku, String name, String unitPrice, int quantity) {
-        return new RequestLine(sku, name, new BigDecimal(unitPrice), quantity);
+        return line(sku, name, "EA", unitPrice, quantity, null);
+    }
+
+    private RequestLine line(String sku, String name, String unit, String unitPrice, int quantity,
+                             SalesOrderPriority priority) {
+        return new RequestLine(sku, name, unit, new BigDecimal(unitPrice), quantity, priority);
     }
 
     private void assertError(List<RequestLine> lines, ErrorCode errorCode) {

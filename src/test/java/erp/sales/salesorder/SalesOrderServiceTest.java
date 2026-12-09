@@ -18,6 +18,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -77,8 +79,9 @@ class SalesOrderServiceTest {
     }
 
     private void create() {
+        LocalDate tomorrow = LocalDate.now(ZoneId.of("Asia/Seoul")).plusDays(1);
         salesOrderService.createSalesOrder(
-                new SalesOrderCreateRequest(null, List.of(new SalesOrderLineRequest("OIL-FLT-001", 1))),
+                new SalesOrderCreateRequest(tomorrow, null, List.of(new SalesOrderLineRequest("OIL-FLT-001", 1, null))),
                 "WH-BR-001", "BR001", "이상철");
     }
 
