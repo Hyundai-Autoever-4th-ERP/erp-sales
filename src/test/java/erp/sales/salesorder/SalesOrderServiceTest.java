@@ -44,7 +44,7 @@ class SalesOrderServiceTest {
     @BeforeEach
     void setUp() {
         given(itemClient.findBySkus(anyCollection())).willReturn(Map.of("OIL-FLT-001",
-                new ItemInfo("OIL-FLT-001", "오일필터", new BigDecimal("3200"), true)));
+                new ItemInfo("OIL-FLT-001", "오일필터", "EA", new BigDecimal("3200"), true)));
         given(salesOrderRepository.findMaxSoSequence(anyString(), anyInt())).willReturn(Optional.empty());
     }
 

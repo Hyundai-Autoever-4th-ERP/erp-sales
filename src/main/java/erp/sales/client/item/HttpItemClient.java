@@ -54,7 +54,7 @@ public class HttpItemClient implements ItemClient {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         return fetch(distinctSkus).stream()
-                .map(row -> new ItemInfo(row.sku(), row.name(), row.unitPrice(), row.active()))
+                .map(row -> new ItemInfo(row.sku(), row.name(), row.unit(), row.unitPrice(), row.active()))
                 .collect(Collectors.toMap(ItemInfo::sku, Function.identity()));
     }
 
@@ -104,6 +104,6 @@ public class HttpItemClient implements ItemClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record ItemRow(String sku, String name, BigDecimal unitPrice, boolean active) {
+    record ItemRow(String sku, String name, String unit, BigDecimal unitPrice, boolean active) {
     }
 }
