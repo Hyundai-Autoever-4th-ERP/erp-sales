@@ -1,0 +1,73 @@
+package erp.sales.salesorder;
+
+import erp.sales.common.error.BusinessException;
+import erp.sales.common.error.ErrorCode;
+import jakarta.persistence.*;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+
+@Entity
+@Table(name = "sales_order_lines")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class SalesOrderLine {
+
+    // 품목 ID
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // 소속 요청서 (요청서 없이 품목만 존재할 수 없음)
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "sales_order_id", nullable = false)
+    private SalesOrder salesOrder;
+
+    // 라인 번호 (요청서 안에서 1부터, 요청서 + 라인 번호 조합이 유일)
+    @Column(nullable = false)
+    private int lineNo;
+
+    // 부품 SKU (Item 서비스의 식별자)
+    @Column(nullable = false)
+    private String sku;
+
+    // 작성 시점 부품명·단가 (Item 마스터가 바뀌어도 그대로 유지)
+    @Column(nullable = false)
+    private String nameSnapshot;
+
+    @Column(nullable = false, precision = 18, scale = 2)
+    private BigDecimal unitPriceSnapshot;
+
+    // 요청 수량
+    @Column(nullable = false)
+    private int quantity;
+
+    // 생성 메서드만 열어 두고 생성자는 private로 막기
+    private SalesOrderLine(SalesOrder salesOrder, int lineNo, String sku,
+                           String nameSnapshot, BigDecimal unitPriceSnapshot, int quantity) {
+        this.salesOrder = salesOrder;
+        this.lineNo = lineNo;
+        this.sku = sku;
+        this.nameSnapshot = nameSnapshot;
+        this.unitPriceSnapshot = unitPriceSnapshot;
+        this.quantity = quantity;
+    }
+
+    // 요청서 작성 시 SalesOrder에서만 호출한다 (같은 패키지 안에서만 사용)
+    static SalesOrderLine create(SalesOrder salesOrder, int lineNo, RequestLine requestLine) {
+        validate(requestLine);
+        return new SalesOrderLine(salesOrder, lineNo, requestLine.sku(),
+                requestLine.name(), requestLine.unitPrice(), requestLine.quantity());
+    }
+
+    // 수량은 1 이상, 단가는 0 이상 (DB CHECK 제약과 같은 규칙)
+    static void validate(RequestLine requestLine) {
+        if (requestLine.quantity() < 1
+                || requestLine.unitPrice() == null
+                || requestLine.unitPrice().signum() < 0) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+}

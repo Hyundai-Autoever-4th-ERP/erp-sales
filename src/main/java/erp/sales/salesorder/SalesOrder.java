@@ -1,0 +1,102 @@
+package erp.sales.salesorder;
+
+import erp.sales.common.error.BusinessException;
+import erp.sales.common.error.ErrorCode;
+import jakarta.persistence.*;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+@Entity
+@Table(name = "sales_orders")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class SalesOrder {
+
+    // 요청서 ID
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // 요청 번호 (예: SO-2026-0001)
+    @Column(nullable = false, unique = true)
+    private String soNumber;
+
+    // 요청 지점 코드 (지점 창고 코드, 예: WH-BR-001)
+    @Column(nullable = false)
+    private String branchCode;
+
+    // 상태 (enum 이름을 문자열로 저장)
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private SalesOrderStatus status;
+
+    // 요청자 사번, 요청 시점 이름, 요청 시각
+    @Column(nullable = false)
+    private String requestedBy;
+
+    private String requestedByName;
+
+    @Column(nullable = false)
+    private LocalDateTime requestedAt;
+
+    // 비고
+    private String note;
+
+    // 버전 (낙관적 락): 승인·거절·출고가 동시에 들어와도 하나만 성공한다
+    @Version
+    private Long version;
+
+    // 요청 품목 (요청서를 통해서만 추가, 라인 번호 순서로 조회)
+    @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("lineNo ASC")
+    private List<SalesOrderLine> lines = new ArrayList<>();
+
+    // 생성 메서드만 열어 두고 생성자는 private로 막기
+    private SalesOrder(String soNumber, String branchCode, String note,
+                       String requestedBy, String requestedByName, LocalDateTime requestedAt) {
+        this.soNumber = soNumber;
+        this.branchCode = branchCode;
+        this.note = note;
+        this.requestedBy = requestedBy;
+        this.requestedByName = requestedByName;
+        this.requestedAt = requestedAt;
+        this.status = SalesOrderStatus.REQUESTED;
+    }
+
+    // 요청서 작성: 작성하면 바로 본사에 제출된 상태(REQUESTED), 품목은 적은 순서대로 라인 번호 1, 2, 3...
+    public static SalesOrder request(String soNumber, String branchCode, String note,
+                                     String requestedBy, String requestedByName, LocalDateTime requestedAt,
+                                     List<RequestLine> requestLines) {
+        validateLines(requestLines);
+
+        SalesOrder salesOrder = new SalesOrder(soNumber, branchCode, note, requestedBy, requestedByName, requestedAt);
+        for (int i = 0; i < requestLines.size(); i++) {
+            salesOrder.lines.add(SalesOrderLine.create(salesOrder, i + 1, requestLines.get(i)));
+        }
+        return salesOrder;
+    }
+
+    // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다
+    public List<SalesOrderLine> getLines() {
+        return Collections.unmodifiableList(lines);
+    }
+
+    // 품목 규칙
+    private static void validateLines(List<RequestLine> requestLines) {
+        // 품목이 하나도 없는 요청서는 만들 수 없다
+        if (requestLines == null || requestLines.isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        // 같은 부품은 한 줄로만 적는다 (수량을 합쳐서)
+        long distinctSkus = requestLines.stream().map(RequestLine::sku).distinct().count();
+        if (distinctSkus != requestLines.size()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+}
