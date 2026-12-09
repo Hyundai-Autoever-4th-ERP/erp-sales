@@ -33,4 +33,7 @@ CREATE TABLE IF NOT EXISTS sales_order_lines (
     CONSTRAINT fk_so_line FOREIGN KEY (sales_order_id) REFERENCES sales_orders (id)
 );
 
+-- 단가 스냅샷을 Item 단가(NUMERIC, 자릿수 제한 없음)와 같은 자릿수로 보관 (12.345가 12.35로 반올림되지 않게)
+ALTER TABLE sales_order_lines ALTER COLUMN unit_price_snapshot TYPE NUMERIC;
+
 COMMIT;

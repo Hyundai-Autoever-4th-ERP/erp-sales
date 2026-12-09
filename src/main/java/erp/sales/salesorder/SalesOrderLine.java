@@ -37,7 +37,7 @@ public class SalesOrderLine {
     @Column(nullable = false)
     private String nameSnapshot;
 
-    @Column(nullable = false, precision = 18, scale = 2)
+    @Column(nullable = false)
     private BigDecimal unitPriceSnapshot;
 
     // 요청 수량

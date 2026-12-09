@@ -34,9 +34,7 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
 @Transactional
@@ -50,6 +48,9 @@ class SalesOrderApiIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    SalesOrderRepository salesOrderRepository;
 
     MockMvc mockMvc;
 
@@ -208,6 +209,18 @@ class SalesOrderApiIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
 
         assertThat(countOrders()).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("Item 단가의 소수 자릿수를 반올림하지 않고 그대로 저장한다")
+    void unitPriceSnapshotKeepsScale() {
+        SalesOrder order = SalesOrder.request("SO-TEST-0001", "WH-BR-001", null, "BR001", "이상철",
+                LocalDateTime.now(BUSINESS_ZONE),
+                List.of(new RequestLine("PAD+A", "브레이크 패드", new BigDecimal("12.345"), 1)));
+
+        salesOrderRepository.saveAndFlush(order);
+
+        assertThat(savedLines("SO-TEST-0001").get(0).get("unit_price_snapshot")).isEqualTo(new BigDecimal("12.345"));
     }
 
     @ParameterizedTest
