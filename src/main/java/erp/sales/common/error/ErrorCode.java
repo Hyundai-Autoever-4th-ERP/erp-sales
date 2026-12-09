@@ -22,7 +22,11 @@ public enum ErrorCode {
 
     // 인증·인가
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "로그인이 필요합니다."),
-    FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다.");
+    FORBIDDEN(HttpStatus.FORBIDDEN, "접근 권한이 없습니다."),
+
+    // 부품
+    ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "부품을 찾을 수 없습니다."),
+    ITEM_INACTIVE(HttpStatus.CONFLICT, "거래가 중단된 부품입니다.");
 
     // 필드
     private final HttpStatus status;
