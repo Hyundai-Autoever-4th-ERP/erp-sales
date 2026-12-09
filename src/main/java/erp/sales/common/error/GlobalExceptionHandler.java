@@ -3,6 +3,7 @@ package erp.sales.common.error;
 import erp.sales.common.response.ApiResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -61,7 +62,7 @@ public class GlobalExceptionHandler {
     // 지원하지 않는 HTTP 메서드 (예: 조회만 되는 주소에 DELETE 요청) → 405
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiResult<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
-        return toResponse(ErrorCode.METHOD_NOT_ALLOWED);
+        return toResponse(ErrorCode.METHOD_NOT_ALLOWED, e.getHeaders());
     }
 
     // 지원하지 않는 Content-Type (예: JSON 본문을 text/plain으로 보냄) → 415
@@ -81,7 +82,13 @@ public class GlobalExceptionHandler {
     // HTTP 상태 + (헤더는 Jackson 컨버터가 (궁금하면 더 찾아보기)) + 본문(에러 코드 + 메시지)를 건네줌
     // 본문은 공통 응답 형식으로 감싼다 (success = false, error = 에러 코드 + 메시지)
     private ResponseEntity<ApiResult<Void>> toResponse(ErrorCode errorCode) {
+        return toResponse(errorCode, new HttpHeaders());
+    }
+
+    // 예외가 응답 헤더를 함께 담아 준 경우 (예: 405의 Allow)
+    private ResponseEntity<ApiResult<Void>> toResponse(ErrorCode errorCode, HttpHeaders headers) {
         return ResponseEntity.status(errorCode.getStatus())
+                .headers(headers)
                 .body(ApiResult.failure(errorCode));
     }
 }
