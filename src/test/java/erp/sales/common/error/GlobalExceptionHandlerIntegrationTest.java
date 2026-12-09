@@ -12,10 +12,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -71,10 +73,11 @@ class GlobalExceptionHandlerIntegrationTest {
     }
 
     @Test
-    @DisplayName("지원하지 않는 HTTP 메서드면 405와 METHOD_NOT_ALLOWED를 반환한다")
+    @DisplayName("지원하지 않는 HTTP 메서드면 405와 METHOD_NOT_ALLOWED, 허용 메서드를 반환한다")
     void methodNotAllowed() throws Exception {
         mockMvc.perform(delete("/api/test/echo"))
                 .andExpect(status().isMethodNotAllowed())
+                .andExpect(header().string(HttpHeaders.ALLOW, containsString("POST")))
                 .andExpect(jsonPath("$.error.code").value("METHOD_NOT_ALLOWED"));
     }
 
