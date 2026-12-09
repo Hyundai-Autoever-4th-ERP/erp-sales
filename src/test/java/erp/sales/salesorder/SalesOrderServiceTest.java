@@ -11,14 +11,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
@@ -34,17 +35,21 @@ import static org.mockito.BDDMockito.given;
 @ExtendWith(MockitoExtension.class)
 class SalesOrderServiceTest {
 
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 10, 30, 15);
+    private static final Clock CLOCK = Clock.fixed(NOW.atZone(BUSINESS_ZONE).toInstant(), BUSINESS_ZONE);
+
     @Mock
     SalesOrderRepository salesOrderRepository;
 
     @Mock
     ItemClient itemClient;
 
-    @InjectMocks
     SalesOrderService salesOrderService;
 
     @BeforeEach
     void setUp() {
+        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, CLOCK);
         given(itemClient.findBySkus(anyCollection())).willReturn(Map.of("OIL-FLT-001",
                 new ItemInfo("OIL-FLT-001", "오일필터", "EA", new BigDecimal("3200"), true)));
         given(salesOrderRepository.findMaxSoSequence(anyString(), anyInt())).willReturn(Optional.empty());
@@ -79,7 +84,7 @@ class SalesOrderServiceTest {
     }
 
     private void create() {
-        LocalDate tomorrow = LocalDate.now(ZoneId.of("Asia/Seoul")).plusDays(1);
+        LocalDate tomorrow = NOW.toLocalDate().plusDays(1);
         salesOrderService.createSalesOrder(
                 new SalesOrderCreateRequest(tomorrow, null, List.of(new SalesOrderLineRequest("OIL-FLT-001", 1, null))),
                 "WH-BR-001", "BR001", "이상철");

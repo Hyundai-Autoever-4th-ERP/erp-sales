@@ -11,6 +11,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,6 +24,7 @@ import org.springframework.web.context.WebApplicationContext;
 
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -32,7 +36,6 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -43,6 +46,8 @@ class SalesOrderApiIntegrationTest {
 
     static final String URL = "/api/v1/sales-orders";
     static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
+    static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 10, 30, 15);
+    static final LocalDate TODAY = NOW.toLocalDate();
 
     @Autowired
     WebApplicationContext context;
@@ -62,7 +67,7 @@ class SalesOrderApiIntegrationTest {
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .defaultRequest(get("/").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("BRANCH_STAFF")))
                 .build();
-        year = LocalDate.now(BUSINESS_ZONE).getYear();
+        year = TODAY.getYear();
     }
 
     @Test
@@ -80,7 +85,7 @@ class SalesOrderApiIntegrationTest {
                 .andExpect(jsonPath("$.data.branchCode").value("WH-BR-001"))
                 .andExpect(jsonPath("$.data.requestedBy").value("BR001"))
                 .andExpect(jsonPath("$.data.requestedByName").value("이상철"))
-                .andExpect(jsonPath("$.data.requestedAt").value(notNullValue()))
+                .andExpect(jsonPath("$.data.requestedAt").value(NOW.toString()))
                 .andExpect(jsonPath("$.data.requestedDeliveryDate").value(deliveryDate().toString()))
                 .andExpect(jsonPath("$.data.note").value("정비 대기 차량 2대"))
                 .andExpect(jsonPath("$.data.lines.length()").value(2))
@@ -161,7 +166,7 @@ class SalesOrderApiIntegrationTest {
     @ValueSource(ints = {0, 60})
     @DisplayName("도착 희망일은 오늘부터 60일 이후까지 고를 수 있다")
     void create_deliveryDateInRange(int days) throws Exception {
-        LocalDate date = LocalDate.now(BUSINESS_ZONE).plusDays(days);
+        LocalDate date = TODAY.plusDays(days);
 
         mockMvc.perform(post(URL).contentType(MediaType.APPLICATION_JSON)
                         .content(createBody(date.toString(), oneLine("OIL-FLT-001"))))
@@ -241,7 +246,7 @@ class SalesOrderApiIntegrationTest {
     @DisplayName("Item 단가의 소수 자릿수를 반올림하지 않고 그대로 저장한다")
     void unitPriceSnapshotKeepsScale() {
         SalesOrder order = SalesOrder.request("SO-TEST-0001", "WH-BR-001", null, "BR001", "이상철",
-                LocalDateTime.now(BUSINESS_ZONE), LocalDate.now(BUSINESS_ZONE),
+                NOW, TODAY,
                 List.of(new RequestLine("PAD+A", "브레이크 패드", "SET", new BigDecimal("12.345"), 1, null)));
 
         salesOrderRepository.saveAndFlush(order);
@@ -271,7 +276,6 @@ class SalesOrderApiIntegrationTest {
     }
 
     static Stream<Arguments> invalidCreateRequests() {
-        LocalDate today = LocalDate.now(BUSINESS_ZONE);
         String tooManyLines = IntStream.rangeClosed(1, 101)
                 .mapToObj(i -> """
                         {"sku": "OIL-FLT-001", "quantity": 1}""")
@@ -308,10 +312,10 @@ class SalesOrderApiIntegrationTest {
                 Arguments.of("도착 희망일 없음", """
                         {"lines": [{"sku": "OIL-FLT-001", "quantity": 1}]}
                         """),
-                Arguments.of("도착 희망일 어제", createBody(today.minusDays(1).toString(), oneLine("OIL-FLT-001"))),
-                Arguments.of("도착 희망일 61일 후", createBody(today.plusDays(61).toString(), oneLine("OIL-FLT-001"))),
+                Arguments.of("도착 희망일 어제", createBody(TODAY.minusDays(1).toString(), oneLine("OIL-FLT-001"))),
+                Arguments.of("도착 희망일 61일 후", createBody(TODAY.plusDays(61).toString(), oneLine("OIL-FLT-001"))),
                 Arguments.of("도착 희망일 형식 오류", createBody("2026-13-01", oneLine("OIL-FLT-001"))),
-                Arguments.of("도착 희망일 어제 + 없는 SKU", createBody(today.minusDays(1).toString(), oneLine("NO-SUCH-SKU"))),
+                Arguments.of("도착 희망일 어제 + 없는 SKU", createBody(TODAY.minusDays(1).toString(), oneLine("NO-SUCH-SKU"))),
                 Arguments.of("비고 501자", """
                         {"requestedDeliveryDate": "%s", "note": "%s", "lines": [{"sku": "OIL-FLT-001", "quantity": 1}]}
                         """.formatted(deliveryDate(), "가".repeat(501)))
@@ -343,11 +347,11 @@ class SalesOrderApiIntegrationTest {
                 insert into sales_orders (so_number, branch_code, status, requested_by, requested_by_name,
                                           requested_at, requested_delivery_date)
                 values (?, 'WH-BR-001', 'REQUESTED', 'BR001', '이상철', ?, ?)
-                """, soNumber, LocalDateTime.now(BUSINESS_ZONE), deliveryDate());
+                """, soNumber, NOW, deliveryDate());
     }
 
     private static LocalDate deliveryDate() {
-        return LocalDate.now(BUSINESS_ZONE).plusDays(7);
+        return TODAY.plusDays(7);
     }
 
     private static String createBody(String lines) {
@@ -374,5 +378,15 @@ class SalesOrderApiIntegrationTest {
 
     private int soSequence(String soNumber) {
         return Integer.parseInt(soNumber.substring(soNumber.lastIndexOf('-') + 1));
+    }
+
+    @TestConfiguration
+    static class FixedClockConfig {
+
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return Clock.fixed(NOW.atZone(BUSINESS_ZONE).toInstant(), BUSINESS_ZONE);
+        }
     }
 }
