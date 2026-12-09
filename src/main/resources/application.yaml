@@ -5,6 +5,10 @@ spring:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:${POSTGRES_PORT:15435}/sales_db}
     username: ${SPRING_DATASOURCE_USERNAME:sales_app}
     password: ${SPRING_DATASOURCE_PASSWORD:sales_local}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
   jpa:
     open-in-view: false
     hibernate:
