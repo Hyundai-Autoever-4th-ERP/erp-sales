@@ -1,5 +1,6 @@
 package erp.sales.salesorder.dto.request;
 
+import erp.sales.salesorder.SalesOrderPriority;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -15,6 +16,9 @@ public record SalesOrderLineRequest(
         String sku,
         @Schema(description = "요청 수량 (1 이상 정수)", example = "10")
         @NotNull @Positive
-        Integer quantity
+        Integer quantity,
+        // 생략하면 도메인이 NORMAL로 채운다. URGENT·NORMAL 외의 값은 400
+        @Schema(description = "우선순위 (URGENT: 긴급, NORMAL: 일반). 생략하면 NORMAL", example = "NORMAL", nullable = true)
+        SalesOrderPriority priority
 ) {
 }

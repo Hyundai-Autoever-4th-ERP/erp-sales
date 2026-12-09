@@ -5,10 +5,15 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
+import java.time.LocalDate;
 import java.util.List;
 
 // 요청서 작성 요청 (화면 SO-05). 요청 지점·요청자는 로그인 토큰에서 가져오므로 받지 않는다
 public record SalesOrderCreateRequest(
+        // 오늘 ~ 60일 이후 범위 검사는 도메인(SalesOrder)이 한다
+        @Schema(description = "도착 희망일 (오늘 ~ 60일 이후, 한국 시간 기준)", example = "2026-12-16")
+        @NotNull
+        LocalDate requestedDeliveryDate,
         @Schema(description = "비고 (500자 이하)", example = "정비 대기 차량 2대", nullable = true)
         @Size(max = 500)
         String note,
