@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -155,6 +156,201 @@ class SalesOrderQueryIntegrationTest {
                 .andExpect(jsonPath("$.data.delayed").value(0));
     }
 
+    @Test
+    @DisplayName("지점 사용자는 목록에서 자기 지점 요청서만 본다 (다른 지점 코드를 보내도 무시)")
+    void list_branchSeesOwnOnly() throws Exception {
+        save("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+        save("SO-2026-0002", "WH-BR-002", SalesOrderStatus.REQUESTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+
+        mockMvc.perform(get(URL).param("branchCode", "WH-BR-002")
+                        .header(HttpHeaders.AUTHORIZATION, branch("WH-BR-001")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0001"));
+    }
+
+    @Test
+    @DisplayName("본사 사용자는 지점 코드로 목록을 거를 수 있다")
+    void list_hqFilterByBranch() throws Exception {
+        save("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+        save("SO-2026-0002", "WH-BR-002", SalesOrderStatus.REQUESTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+
+        mockMvc.perform(get(URL).param("branchCode", "WH-BR-002")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_MANAGER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0002"));
+    }
+
+    @Test
+    @DisplayName("기본 정렬은 요청일 최신순이고, 목록 한 줄에 긴급·지연·품목 수·합계를 담는다")
+    void list_defaultSortAndFields() throws Exception {
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(3), TODAY.minusDays(1),
+                line("OIL-FLT-001", "오일필터", 2, SalesOrderPriority.URGENT),
+                line("BRK-PAD-FR-001", "브레이크 패드 (전륜)", 1, null));
+        saveOrder("SO-2026-0002", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(5),
+                line("OIL-FLT-001", "오일필터", 1, null));
+        saveOrder("SO-2026-0003", "WH-BR-002", SalesOrderStatus.REQUESTED, NOW.minusDays(2), TODAY.plusDays(5),
+                line("OIL-FLT-001", "오일필터", 1, null));
+
+        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(3))
+                .andExpect(jsonPath("$.data.page").value(0))
+                .andExpect(jsonPath("$.data.size").value(20))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0002"))
+                .andExpect(jsonPath("$.data.content[1].soNumber").value("SO-2026-0003"))
+                .andExpect(jsonPath("$.data.content[2].soNumber").value("SO-2026-0001"))
+                .andExpect(jsonPath("$.data.content[0].urgent").value(false))
+                .andExpect(jsonPath("$.data.content[0].delayed").value(false))
+                .andExpect(jsonPath("$.data.content[2].urgent").value(true))
+                .andExpect(jsonPath("$.data.content[2].delayed").value(true))
+                .andExpect(jsonPath("$.data.content[2].lineCount").value(2))
+                .andExpect(jsonPath("$.data.content[2].totalQuantity").value(3))
+                .andExpect(jsonPath("$.data.content[2].totalAmount").value(9600.0))
+                .andExpect(jsonPath("$.data.content[2].requestedDeliveryDate").value(TODAY.minusDays(1).toString()));
+    }
+
+    @Test
+    @DisplayName("상태를 여러 개 보내면 그중 하나인 요청서만 조회하고, 요청일이 같으면 나중에 등록한 순서")
+    void list_statuses() throws Exception {
+        save("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+        save("SO-2026-0002", "WH-BR-001", SalesOrderStatus.APPROVED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+        save("SO-2026-0003", "WH-BR-001", SalesOrderStatus.SHIPPED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+        save("SO-2026-0004", "WH-BR-001", SalesOrderStatus.REJECTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
+
+        mockMvc.perform(get(URL).param("status", "REQUESTED", "SHIPPED")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0003"))
+                .andExpect(jsonPath("$.data.content[1].soNumber").value("SO-2026-0001"));
+    }
+
+    @Test
+    @DisplayName("delayed=true면 지연 요청서만 조회한다")
+    void list_delayed() throws Exception {
+        saveKpiOrders();
+
+        mockMvc.perform(get(URL).param("delayed", "true")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0003"))
+                .andExpect(jsonPath("$.data.content[1].soNumber").value("SO-2026-0001"));
+    }
+
+    @ParameterizedTest(name = "{0} → {1}")
+    @CsvSource({
+            "0001, SO-2026-0001",
+            "br-002, SO-2026-0002",
+            "pad-fr, SO-2026-0002",
+            "브레이크, SO-2026-0002"
+    })
+    @DisplayName("검색어는 요청 번호·지점 코드·SKU·부품명 일부로 대소문자 없이 찾는다")
+    void list_keyword(String keyword, String expected) throws Exception {
+        saveKeywordOrders();
+
+        mockMvc.perform(get(URL).param("keyword", keyword)
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value(expected));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"%", "_"})
+    @DisplayName("검색어의 %, _는 글자 그대로 찾는다")
+    void list_keywordEscapesWildcard(String keyword) throws Exception {
+        saveKeywordOrders();
+
+        mockMvc.perform(get(URL).param("keyword", keyword)
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    @Test
+    @DisplayName("기간을 생략하면 최근 90일(오늘 포함) 요청서만 조회한다")
+    void list_defaultPeriod() throws Exception {
+        LocalDateTime firstDay = TODAY.minusDays(89).atStartOfDay();
+        LocalDateTime dayBefore = TODAY.minusDays(90).atTime(23, 59, 59);
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, firstDay,
+                firstDay.toLocalDate().plusDays(1), line("OIL-FLT-001", "오일필터", 1, null));
+        saveOrder("SO-2026-0002", "WH-BR-001", SalesOrderStatus.REQUESTED, dayBefore,
+                dayBefore.toLocalDate().plusDays(1), line("OIL-FLT-001", "오일필터", 1, null));
+
+        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0001"));
+    }
+
+    @Test
+    @DisplayName("기간을 보내면 끝 날짜의 하루 전체를 포함한다")
+    void list_periodIncludesEndDate() throws Exception {
+        LocalDateTime lateNight = TODAY.minusDays(100).atTime(23, 59, 59);
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, lateNight,
+                lateNight.toLocalDate().plusDays(1), line("OIL-FLT-001", "오일필터", 1, null));
+        String day = lateNight.toLocalDate().toString();
+
+        mockMvc.perform(get(URL).param("from", day).param("to", day)
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+    }
+
+    @Test
+    @DisplayName("총 금액 오름차순으로 정렬할 수 있다")
+    void list_sortByTotalAmount() throws Exception {
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", 3, null));
+        saveOrder("SO-2026-0002", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", 1, null));
+        saveOrder("SO-2026-0003", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", 2, null));
+
+        mockMvc.perform(get(URL).param("sort", "totalAmount,asc")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0002"))
+                .andExpect(jsonPath("$.data.content[1].soNumber").value("SO-2026-0003"))
+                .andExpect(jsonPath("$.data.content[2].soNumber").value("SO-2026-0001"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "size=10",
+            "size=50",
+            "from=2025-12-10&to=2026-12-09",
+            "status=REQUESTED,APPROVED,SHIPPED",
+            "sort=requestedDeliveryDate,asc"
+    })
+    @DisplayName("허용하는 목록 조건이면 200을 반환한다")
+    void list_validParams(String query) throws Exception {
+        mockMvc.perform(get(URL + "?" + query).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "from=2026-12-01",
+            "to=2026-12-01",
+            "from=2026-12-09&to=2026-12-01",
+            "from=2025-12-09&to=2026-12-09",
+            "from=2026-13-01&to=2026-12-09",
+            "size=30",
+            "sort=note,asc",
+            "status=DRAFT",
+            "delayed=abc"
+    })
+    @DisplayName("잘못된 목록 조건이면 400과 INVALID_REQUEST를 반환한다")
+    void list_invalidParams(String query) throws Exception {
+        mockMvc.perform(get(URL + "?" + query).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
     private void saveKpiOrders() {
         save("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, TODAY.minusDays(1), SalesOrderPriority.NORMAL);
         save("SO-2026-0002", "WH-BR-001", SalesOrderStatus.APPROVED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);
@@ -165,13 +361,29 @@ class SalesOrderQueryIntegrationTest {
         save("SO-2026-0007", "WH-BR-002", SalesOrderStatus.SHIPPED, TODAY, SalesOrderPriority.NORMAL);
     }
 
+    private void saveKeywordOrders() {
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", 1, null));
+        saveOrder("SO-2026-0002", "WH-BR-002", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("BRK-PAD-FR-001", "브레이크 패드 (전륜)", 1, null));
+    }
+
     private void save(String soNumber, String branchCode, SalesOrderStatus status, LocalDate deliveryDate,
                       SalesOrderPriority priority) {
+        saveOrder(soNumber, branchCode, status, NOW.minusDays(10), deliveryDate,
+                line("OIL-FLT-001", "오일필터", 2, priority));
+    }
+
+    private void saveOrder(String soNumber, String branchCode, SalesOrderStatus status, LocalDateTime requestedAt,
+                           LocalDate deliveryDate, RequestLine... lines) {
         salesOrderRepository.saveAndFlush(SalesOrder.request(soNumber, branchCode, null, "BR001", "이상철",
-                NOW.minusDays(10), deliveryDate,
-                List.of(new RequestLine("OIL-FLT-001", "오일필터", "EA", new BigDecimal("3200"), 2, priority))));
+                requestedAt, deliveryDate, List.of(lines)));
         jdbcTemplate.update("update sales_orders set status = ? where so_number = ?", status.name(), soNumber);
         entityManager.clear();
+    }
+
+    private static RequestLine line(String sku, String name, int quantity, SalesOrderPriority priority) {
+        return new RequestLine(sku, name, "EA", new BigDecimal("3200"), quantity, priority);
     }
 
     private static String branch(String branchCode) {

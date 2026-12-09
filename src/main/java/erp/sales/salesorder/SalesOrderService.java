@@ -5,13 +5,19 @@ import erp.sales.client.item.ItemInfo;
 import erp.sales.common.auth.AuthUser;
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
+import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
+import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
+import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,9 +25,11 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 @Transactional(readOnly = true)
@@ -37,6 +45,23 @@ public class SalesOrderService {
     // 요청 번호 UNIQUE 제약 이름(schema.sql)과 PostgreSQL의 UNIQUE 위반 코드
     private static final String SO_NUMBER_UNIQUE = "sales_orders_so_number_key";
     private static final String UNIQUE_VIOLATION = "23505";
+
+    // 목록 정렬을 허용하는 필드 → 엔티티 경로 (그 외 필드는 400)
+    private static final Map<String, String> SORT_PROPERTIES = Map.of(
+            "requestedAt", "requestedAt",
+            "requestedDeliveryDate", "requestedDeliveryDate",
+            "totalQuantity", "totalQuantity",
+            "totalAmount", "totalAmount");
+
+    // 정렬 값이 같을 때 순서를 고정하는 기준 (요청 번호는 문자열이라 9999와 10000의 순서가 뒤집혀서 id를 쓴다)
+    private static final String TIE_BREAKER = "id";
+
+    // 목록 페이지 크기 (화면 SO-01·SO-04 선택지)
+    private static final Set<Integer> PAGE_SIZES = Set.of(10, 20, 50);
+
+    // 목록 기간: 생략하면 최근 90일, 최대 365일
+    private static final int DEFAULT_PERIOD_DAYS = 90;
+    private static final int MAX_PERIOD_DAYS = 365;
 
     // 생성자 주입
     private final SalesOrderRepository salesOrderRepository;
@@ -75,6 +100,38 @@ public class SalesOrderService {
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
+    // 목록 조회 (SO-01 본사·SO-04 지점). 지점 사용자는 자기 지점만, 본사는 지점 코드로 거를 수 있다
+    public PageResponse<SalesOrderSummaryResponse> getSalesOrders(SalesOrderSearchCondition condition,
+                                                                  Pageable pageable, AuthUser user) {
+        String scope = branchScope(user);
+        String branchCode = scope != null ? scope : blankToNull(condition.branchCode());
+
+        // 페이지 크기·정렬 검사
+        if (!PAGE_SIZES.contains(pageable.getPageSize())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        Pageable sortedPageable = PageRequest.of(
+                pageable.getPageNumber(), pageable.getPageSize(), toSort(pageable.getSort()));
+
+        // 요청일 기간: 둘 다 생략하면 최근 90일(오늘 포함), from 0시부터 to 다음 날 0시 전까지
+        LocalDate today = today();
+        LocalDate from = condition.from();
+        LocalDate to = condition.to();
+        if (from == null && to == null) {
+            from = today.minusDays(DEFAULT_PERIOD_DAYS - 1);
+            to = today;
+        }
+        validatePeriod(from, to);
+
+        // 상태를 고르지 않으면 전체
+        List<SalesOrderStatus> statuses = condition.statuses() == null || condition.statuses().isEmpty()
+                ? List.of(SalesOrderStatus.values()) : condition.statuses();
+
+        return PageResponse.from(salesOrderRepository.search(branchCode, statuses,
+                from.atStartOfDay(), to.plusDays(1).atStartOfDay(), condition.delayed(), today,
+                toPattern(condition.keyword()), sortedPageable));
+    }
+
     // 상세 조회 (SO-02). 지점 사용자가 다른 지점 요청서를 보면 없는 것과 같게 404
     public SalesOrderDetailResponse getSalesOrder(String soNumber, AuthUser user) {
         String scope = branchScope(user);
@@ -104,6 +161,47 @@ public class SalesOrderService {
     // 업무 기준 오늘 (지연 판정 기준)
     private LocalDate today() {
         return LocalDate.now(clock.withZone(BUSINESS_ZONE));
+    }
+
+    // 기간은 둘 다 있어야 하고, 시작일이 종료일보다 늦거나 365일을 넘으면 400
+    private void validatePeriod(LocalDate from, LocalDate to) {
+        if (from == null || to == null
+                || from.isAfter(to)
+                || ChronoUnit.DAYS.between(from, to) >= MAX_PERIOD_DAYS) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+
+    // 요청 정렬을 엔티티 경로로 바꾸고, 마지막에 id 내림차순을 붙여 순서를 고정한다
+    private Sort toSort(Sort requested) {
+        List<Sort.Order> orders = new ArrayList<>();
+        for (Sort.Order order : requested) {
+            String property = SORT_PROPERTIES.get(order.getProperty());
+            if (property == null) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
+            orders.add(new Sort.Order(order.getDirection(), property));
+        }
+        orders.add(Sort.Order.desc(TIE_BREAKER));
+        return Sort.by(orders);
+    }
+
+    // 검색어 정리
+    private String toPattern(String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return null;
+        }
+        // LIKE 특수문자를 글자 그대로 찾도록 \를 붙인다 (\ 자체를 먼저 바꿔야 뒤에서 붙인 \와 섞이지 않는다)
+        String escaped = keyword.trim().toLowerCase()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        return "%" + escaped + "%";
+    }
+
+    // 빈 문자열은 조건 없음으로 본다
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     // 같은 SKU가 두 줄이면 400 (부품을 조회하기 전에 확인해야 없는·거래 중단 SKU를 두 줄 보내도 404·409가 아니라 400이 된다)

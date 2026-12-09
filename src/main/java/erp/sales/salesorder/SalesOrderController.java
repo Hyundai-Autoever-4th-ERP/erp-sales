@@ -2,15 +2,21 @@ package erp.sales.salesorder;
 
 import erp.sales.common.auth.AuthUser;
 import erp.sales.common.response.ApiResult;
+import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.docs.SalesOrderApi;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
+import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
+import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
+import java.time.LocalDate;
+import java.util.List;
 
 // @Controller + @ResponseBody
 @RestController
@@ -28,6 +34,16 @@ public class SalesOrderController implements SalesOrderApi {
                 request, user.tenancyCode(), user.employeeNumber(), user.name());
         return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
                 .body(ApiResult.success(response));
+    }
+
+    // 목록 조회 (SO-01 본사·SO-04 지점) → delayed를 생략하면 지연 필터를 쓰지 않는다
+    @Override
+    public ApiResult<PageResponse<SalesOrderSummaryResponse>> getSalesOrders(
+            AuthUser user, List<SalesOrderStatus> status, String branchCode, LocalDate from, LocalDate to,
+            Boolean delayed, String keyword, Pageable pageable) {
+        SalesOrderSearchCondition condition = new SalesOrderSearchCondition(
+                status, branchCode, from, to, Boolean.TRUE.equals(delayed), keyword);
+        return ApiResult.success(salesOrderService.getSalesOrders(condition, pageable, user));
     }
 
     // 상세 조회 (SO-02) → 지점 사용자는 자기 지점 요청서만
