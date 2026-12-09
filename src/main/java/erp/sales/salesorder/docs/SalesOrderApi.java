@@ -1,0 +1,148 @@
+package erp.sales.salesorder.docs;
+
+import erp.sales.common.auth.AuthUser;
+import erp.sales.common.auth.CurrentUser;
+import erp.sales.common.auth.RequireRoles;
+import erp.sales.common.auth.Role;
+import erp.sales.common.response.ApiResult;
+import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
+import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+
+// 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성 API")
+@RequestMapping("/api/v1/sales-orders")
+public interface SalesOrderApi {
+
+    @Operation(summary = "지점 발주 요청서 작성", description = """
+            지점에서 본사에 부족한 부품을 요청합니다. (화면 SO-05)
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF
+
+            **동작 규칙**
+            - 작성하면 바로 본사에 제출된 상태(`REQUESTED`, 승인 대기)가 됩니다.
+            - **요청 지점과 요청자는 로그인 사용자 정보로 정해집니다.** 요청 본문으로 받지 않습니다.
+            - 품목은 SKU와 수량만 보냅니다. 부품명·단가는 서버가 부품 정보에서 **지금 값**을 가져와 저장합니다.
+            - 품목은 1~100개, 수량은 1 이상, 같은 SKU는 한 줄로 합쳐서 보냅니다.
+            - 요청 번호는 `SO-{연도}-{순번}`으로 자동 부여됩니다. (순번은 0001부터, 9999 다음은 10000)
+            - 성공하면 `Location` 헤더에 새 요청서의 주소가 담깁니다.
+            """)
+    @ApiResponse(responseCode = "201", description = "작성 성공 (작성된 요청서 상세 반환)", useReturnTypeSchema = true,
+            headers = @Header(name = "Location", description = "새 요청서 주소 (예: /api/v1/sales-orders/SO-2026-0001)",
+                    schema = @Schema(type = "string")),
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = CREATE_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = """
+            요청 값 오류
+            - 필수값 누락 (`lines`, 품목의 `sku`·`quantity`)
+            - 품목 0개 또는 100개 초과, 수량 1 미만
+            - 같은 SKU가 두 줄
+            - 비고 500자 초과, JSON 형식 오류
+            """,
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "부품이 없음",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = ITEM_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "거래 중단된 부품, 또는 동시 작성으로 요청 번호가 겹침 (다시 요청)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "거래 중단 부품", value = ITEM_INACTIVE),
+                            @ExampleObject(name = "요청 번호 충돌", value = SALES_ORDER_NUMBER_CONFLICT)
+                    }))
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PostMapping
+    ResponseEntity<ApiResult<SalesOrderDetailResponse>> createSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderCreateRequest.class),
+                            examples = @ExampleObject(value = CREATE_REQUEST)))
+            @Valid @RequestBody SalesOrderCreateRequest request);
+
+    // 요청 예시
+    String CREATE_REQUEST = """
+            {
+              "note": "정비 대기 차량 2대",
+              "lines": [
+                { "sku": "OIL-FLT-001", "quantity": 10 },
+                { "sku": "BRK-PAD-FR-001", "quantity": 2 }
+              ]
+            }""";
+
+    // 응답 예시
+    String CREATE_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "REQUESTED",
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unitPrice": 3200.00, "quantity": 10 },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unitPrice": 38500.00, "quantity": 2 }
+                ]
+              },
+              "error": null
+            }""";
+
+    // 오류 응답 예시
+    String INVALID_REQUEST = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "INVALID_REQUEST",
+                "message": "요청 값이 올바르지 않습니다."
+              }
+            }""";
+
+    String ITEM_NOT_FOUND = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "ITEM_NOT_FOUND",
+                "message": "부품을 찾을 수 없습니다."
+              }
+            }""";
+
+    String ITEM_INACTIVE = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "ITEM_INACTIVE",
+                "message": "거래가 중단된 부품입니다."
+              }
+            }""";
+
+    String SALES_ORDER_NUMBER_CONFLICT = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_NUMBER_CONFLICT",
+                "message": "다른 요청서와 요청 번호가 겹쳤습니다. 다시 시도해 주세요."
+              }
+            }""";
+}
