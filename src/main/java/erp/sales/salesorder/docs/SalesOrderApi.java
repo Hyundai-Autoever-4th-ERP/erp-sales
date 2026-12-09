@@ -17,12 +17,14 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 
 // 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
-@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성 API")
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·조회 API")
 @RequestMapping("/api/v1/sales-orders")
 public interface SalesOrderApi {
 
@@ -84,6 +86,30 @@ public interface SalesOrderApi {
                             examples = @ExampleObject(value = CREATE_REQUEST)))
             @Valid @RequestBody SalesOrderCreateRequest request);
 
+    @Operation(summary = "지점 발주 요청서 상세 조회", description = """
+            요청 번호로 요청서 한 건의 헤더와 품목 목록을 조회합니다. (화면 SO-02)
+
+            **허용 역할**: ADMIN, HQ_MANAGER, HQ_STAFF, BRANCH_MANAGER, BRANCH_STAFF
+
+            **동작 규칙**
+            - 본사·관리자는 모든 지점의 요청서를 볼 수 있습니다.
+            - 지점 사용자는 **자기 지점** 요청서만 볼 수 있습니다. 다른 지점 요청서는 존재 여부를 알 수 없도록 `404`입니다.
+            - 품목의 부품명·단위·단가는 **작성 시점** 값입니다. 이후 부품 정보가 바뀌어도 그대로입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = CREATE_RESPONSE)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER, Role.HQ_STAFF, Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @GetMapping("/{soNumber}")
+    ApiResult<SalesOrderDetailResponse> getSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber);
+
     // 요청 예시
     String CREATE_REQUEST = """
             {
@@ -109,6 +135,8 @@ public interface SalesOrderApi {
                 "requestedByName": "이상철",
                 "requestedAt": "2026-12-09T10:30:00",
                 "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": 12,
+                "totalAmount": 109000,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -155,6 +183,16 @@ public interface SalesOrderApi {
               "error": {
                 "code": "SALES_ORDER_NUMBER_CONFLICT",
                 "message": "다른 요청서와 요청 번호가 겹쳤습니다. 다시 시도해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_NOT_FOUND = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_NOT_FOUND",
+                "message": "발주 요청서를 찾을 수 없습니다."
               }
             }""";
 

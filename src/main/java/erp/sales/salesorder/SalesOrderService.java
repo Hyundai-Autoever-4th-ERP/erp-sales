@@ -2,6 +2,7 @@ package erp.sales.salesorder;
 
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
+import erp.sales.common.auth.AuthUser;
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
@@ -70,6 +71,27 @@ public class SalesOrderService {
             throw e;
         }
         return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 상세 조회 (SO-02). 지점 사용자가 다른 지점 요청서를 보면 없는 것과 같게 404
+    public SalesOrderDetailResponse getSalesOrder(String soNumber, AuthUser user) {
+        String scope = branchScope(user);
+        SalesOrder salesOrder = salesOrderRepository.findDetailBySoNumber(soNumber)
+                .filter(order -> scope == null || scope.equals(order.getBranchCode()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)
+    // 지점 사용자인데 지점 코드가 없으면 null(전체)이 되지 않게 403
+    private String branchScope(AuthUser user) {
+        if (!user.role().isBranch()) {
+            return null;
+        }
+        if (user.tenancyCode() == null || user.tenancyCode().isBlank()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return user.tenancyCode();
     }
 
     // 같은 SKU가 두 줄이면 400 (부품을 조회하기 전에 확인해야 없는·거래 중단 SKU를 두 줄 보내도 404·409가 아니라 400이 된다)

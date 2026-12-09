@@ -28,4 +28,10 @@ public class SalesOrderController implements SalesOrderApi {
         return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
                 .body(ApiResult.success(response));
     }
+
+    // 상세 조회 (SO-02) → 지점 사용자는 자기 지점 요청서만
+    @Override
+    public ApiResult<SalesOrderDetailResponse> getSalesOrder(AuthUser user, String soNumber) {
+        return ApiResult.success(salesOrderService.getSalesOrder(soNumber, user));
+    }
 }
