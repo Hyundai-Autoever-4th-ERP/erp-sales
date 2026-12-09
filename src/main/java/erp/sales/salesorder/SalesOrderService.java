@@ -8,6 +8,7 @@ import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +29,10 @@ public class SalesOrderService {
 
     // 요청 번호 형식 (SO-연도-순번, 순번은 최소 4자리로 앞을 0으로 채움. 예: SO-2026-0001, SO-2026-10000)
     private static final String SO_NUMBER_FORMAT = "SO-%d-%04d";
+
+    // 요청 번호 UNIQUE 제약 이름(schema.sql)과 PostgreSQL의 UNIQUE 위반 코드
+    private static final String SO_NUMBER_UNIQUE = "sales_orders_so_number_key";
+    private static final String UNIQUE_VIOLATION = "23505";
 
     // 생성자 주입
     private final SalesOrderRepository salesOrderRepository;
@@ -53,7 +58,10 @@ public class SalesOrderService {
             salesOrderRepository.saveAndFlush(salesOrder);
         } catch (DataIntegrityViolationException e) {
             // 동시에 작성되어 같은 번호를 받은 경우 → DB UNIQUE 제약이 막음 → 409 (다시 요청하면 다음 번호를 받는다)
-            throw new BusinessException(ErrorCode.SALES_ORDER_NUMBER_CONFLICT);
+            if (isSoNumberConflict(e)) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_NUMBER_CONFLICT);
+            }
+            throw e;
         }
         return SalesOrderDetailResponse.from(salesOrder);
     }
@@ -95,5 +103,12 @@ public class SalesOrderService {
         int next = salesOrderRepository.findMaxSoSequence(prefix + "%", prefix.length() + 1)
                 .orElse(0) + 1;
         return String.format(SO_NUMBER_FORMAT, year, next);
+    }
+
+    // 요청 번호 UNIQUE 위반일 때만 true. 다른 무결성 오류는 다시 시도해도 성공할 수 없으므로 그대로 던진다 (→ 500)
+    private boolean isSoNumberConflict(DataIntegrityViolationException e) {
+        return e.getCause() instanceof ConstraintViolationException violation
+                && UNIQUE_VIOLATION.equals(violation.getSQLState())
+                && SO_NUMBER_UNIQUE.equals(violation.getConstraintName());
     }
 }
