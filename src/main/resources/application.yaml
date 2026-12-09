@@ -13,6 +13,10 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+  jackson:
+    deserialization:
+      # 정수 필드에 1.9 같은 소수가 오면 1로 바꾸지 않고 400으로 거부한다
+      accept-float-as-int: false
 
 server:
   port: ${SERVER_PORT:8085}

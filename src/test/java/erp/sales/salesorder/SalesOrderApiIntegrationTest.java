@@ -196,6 +196,20 @@ class SalesOrderApiIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("ITEM_INACTIVE"));
     }
 
+    @Test
+    @DisplayName("소수 수량이면 400을 반환하고 요청서를 저장하지 않는다")
+    void create_fractionalQuantityNotSaved() throws Exception {
+        long before = countOrders();
+
+        mockMvc.perform(post(URL).contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody("""
+                                [{"sku": "OIL-FLT-001", "quantity": 1.9}]""")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        assertThat(countOrders()).isEqualTo(before);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HQ_MANAGER", "HQ_STAFF", "ADMIN"})
     @DisplayName("본사 사용자는 요청서를 작성할 수 없어 403과 FORBIDDEN을 반환한다")
@@ -233,12 +247,16 @@ class SalesOrderApiIntegrationTest {
                         [{"sku": "OIL-FLT-001", "quantity": 0}]""")),
                 Arguments.of("수량 음수", createBody("""
                         [{"sku": "OIL-FLT-001", "quantity": -1}]""")),
+                Arguments.of("수량 소수", createBody("""
+                        [{"sku": "OIL-FLT-001", "quantity": 1.9}]""")),
                 Arguments.of("수량 없음", createBody("""
                         [{"sku": "OIL-FLT-001"}]""")),
                 Arguments.of("SKU 공백", createBody("""
                         [{"sku": " ", "quantity": 1}]""")),
                 Arguments.of("SKU 81자", createBody("""
                         [{"sku": "%s", "quantity": 1}]""".formatted("A".repeat(81)))),
+                Arguments.of("SKU에 쉼표", createBody("""
+                        [{"sku": "OIL-FLT-001,AIR-FLT-002", "quantity": 1}]""")),
                 Arguments.of("같은 SKU 두 줄", createBody("""
                         [{"sku": "OIL-FLT-001", "quantity": 1}, {"sku": "OIL-FLT-001", "quantity": 2}]""")),
                 Arguments.of("없는 SKU 두 줄", createBody("""
@@ -265,6 +283,10 @@ class SalesOrderApiIntegrationTest {
                 where sales_order_id = (select id from sales_orders where so_number = ?)
                 order by line_no
                 """, soNumber);
+    }
+
+    private long countOrders() {
+        return jdbcTemplate.queryForObject("select count(*) from sales_orders", Long.class);
     }
 
     private void insertOrder(String soNumber) {
