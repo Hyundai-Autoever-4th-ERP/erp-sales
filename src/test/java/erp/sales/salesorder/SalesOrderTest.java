@@ -43,6 +43,9 @@ class SalesOrderTest {
         assertThat(salesOrder.getLines().get(0).getUnitPriceSnapshot()).isEqualByComparingTo("3200");
         assertThat(salesOrder.getLines().get(0).getQuantity()).isEqualTo(10);
         assertThat(salesOrder.isUrgent()).isTrue();
+        assertThat(salesOrder.getPriority()).isEqualTo(SalesOrderPriority.URGENT);
+        assertThat(salesOrder.getTotalQuantity()).isEqualTo(15);
+        assertThat(salesOrder.getTotalAmount()).isEqualByComparingTo("224500");
     }
 
     @Test
@@ -52,6 +55,7 @@ class SalesOrderTest {
 
         assertThat(salesOrder.isUrgent()).isFalse();
         assertThat(salesOrder.getLines().get(0).getPriority()).isEqualTo(SalesOrderPriority.NORMAL);
+        assertThat(salesOrder.getPriority()).isEqualTo(SalesOrderPriority.NORMAL);
     }
 
     @ParameterizedTest

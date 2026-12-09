@@ -4,6 +4,7 @@ import erp.sales.salesorder.SalesOrder;
 import erp.sales.salesorder.SalesOrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -28,6 +29,10 @@ public record SalesOrderDetailResponse(
         LocalDateTime requestedAt,
         @Schema(description = "도착 희망일", example = "2026-12-16")
         LocalDate requestedDeliveryDate,
+        @Schema(description = "총 요청 수량 (품목 수량 합계)", example = "12")
+        int totalQuantity,
+        @Schema(description = "총 금액 (품목별 단가 × 수량 합계)", example = "109000")
+        BigDecimal totalAmount,
         @Schema(description = "품목 목록 (라인 번호 순)")
         List<SalesOrderLineResponse> lines
 ) {
@@ -43,6 +48,8 @@ public record SalesOrderDetailResponse(
                 salesOrder.getRequestedByName(),
                 salesOrder.getRequestedAt(),
                 salesOrder.getRequestedDeliveryDate(),
+                salesOrder.getTotalQuantity(),
+                salesOrder.getTotalAmount(),
                 salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
     }
 }

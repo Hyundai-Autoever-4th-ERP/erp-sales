@@ -47,4 +47,24 @@ ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS priority VARCHAR(16) NOT 
 -- 품목 단위 (Item 마스터 단위 스냅샷, 예: EA·SET). 이 컬럼 추가 전에 만든 품목은 비어 있다
 ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS unit_snapshot VARCHAR(40);
 
+-- 요청서 긴급도·총 수량·총 금액 (품목에서 계산해 작성 시점에 저장, 목록 정렬·필터용)
+-- 이 컬럼 추가 전에 만든 요청서는 품목으로 채운 뒤 필수로 바꾼다
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS priority VARCHAR(16);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_quantity INTEGER;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_amount NUMERIC;
+UPDATE sales_orders so
+SET priority = CASE
+        WHEN EXISTS (SELECT 1 FROM sales_order_lines l WHERE l.sales_order_id = so.id AND l.priority = 'URGENT')
+        THEN 'URGENT' ELSE 'NORMAL' END,
+    total_quantity = (SELECT COALESCE(SUM(l.quantity), 0) FROM sales_order_lines l WHERE l.sales_order_id = so.id),
+    total_amount = (SELECT COALESCE(SUM(l.quantity * l.unit_price_snapshot), 0) FROM sales_order_lines l WHERE l.sales_order_id = so.id)
+WHERE so.total_amount IS NULL;
+ALTER TABLE sales_orders ALTER COLUMN priority SET NOT NULL;
+ALTER TABLE sales_orders ALTER COLUMN total_quantity SET NOT NULL;
+ALTER TABLE sales_orders ALTER COLUMN total_amount SET NOT NULL;
+
+-- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)
+CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
+CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);
+
 COMMIT;

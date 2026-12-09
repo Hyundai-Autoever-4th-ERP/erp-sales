@@ -7,6 +7,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -53,6 +54,18 @@ public class SalesOrder {
     @Column(nullable = false)
     private LocalDate requestedDeliveryDate;
 
+    // 긴급도 (품목 중 하나라도 긴급이면 URGENT, 목록 필터용)
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private SalesOrderPriority priority;
+
+    // 총 요청 수량·총 금액 (품목 합계, 목록 정렬용)
+    @Column(nullable = false)
+    private int totalQuantity;
+
+    @Column(nullable = false)
+    private BigDecimal totalAmount;
+
     // 비고
     private String note;
 
@@ -90,6 +103,7 @@ public class SalesOrder {
         for (int i = 0; i < requestLines.size(); i++) {
             salesOrder.lines.add(SalesOrderLine.create(salesOrder, i + 1, requestLines.get(i)));
         }
+        salesOrder.summarizeLines();
         return salesOrder;
     }
 
@@ -98,9 +112,9 @@ public class SalesOrder {
         return Collections.unmodifiableList(lines);
     }
 
-    // 긴급 품목이 하나라도 있으면 긴급 요청서
+    // 긴급 요청서인지
     public boolean isUrgent() {
-        return lines.stream().anyMatch(SalesOrderLine::isUrgent);
+        return priority == SalesOrderPriority.URGENT;
     }
 
     // 도착 희망일: 요청일 당일부터 60일 이후까지 (과거·60일 초과는 400)
@@ -112,6 +126,14 @@ public class SalesOrder {
                 || requestedDeliveryDate.isAfter(today.plusDays(MAX_DELIVERY_DAYS))) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+    }
+
+    // 품목에서 긴급도·총 수량·총 금액을 계산해 헤더에 저장 (품목은 작성 후 바뀌지 않는다)
+    private void summarizeLines() {
+        this.priority = lines.stream().anyMatch(SalesOrderLine::isUrgent)
+                ? SalesOrderPriority.URGENT : SalesOrderPriority.NORMAL;
+        this.totalQuantity = lines.stream().mapToInt(SalesOrderLine::getQuantity).sum();
+        this.totalAmount = lines.stream().map(SalesOrderLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     // 품목 규칙

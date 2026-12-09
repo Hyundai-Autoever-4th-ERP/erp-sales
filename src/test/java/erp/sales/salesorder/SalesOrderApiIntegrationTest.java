@@ -87,6 +87,8 @@ class SalesOrderApiIntegrationTest {
                 .andExpect(jsonPath("$.data.requestedByName").value("이상철"))
                 .andExpect(jsonPath("$.data.requestedAt").value(NOW.toString()))
                 .andExpect(jsonPath("$.data.requestedDeliveryDate").value(deliveryDate().toString()))
+                .andExpect(jsonPath("$.data.totalQuantity").value(12))
+                .andExpect(jsonPath("$.data.totalAmount").value(109000.0))
                 .andExpect(jsonPath("$.data.note").value("정비 대기 차량 2대"))
                 .andExpect(jsonPath("$.data.lines.length()").value(2))
                 .andExpect(jsonPath("$.data.lines[0].lineNo").value(1))
@@ -112,7 +114,10 @@ class SalesOrderApiIntegrationTest {
                 .containsEntry("status", "REQUESTED")
                 .containsEntry("requested_by", "BR001")
                 .containsEntry("requested_by_name", "이상철")
-                .containsEntry("note", "정비 대기 차량 2대");
+                .containsEntry("note", "정비 대기 차량 2대")
+                .containsEntry("priority", "URGENT")
+                .containsEntry("total_quantity", 12);
+        assertThat((BigDecimal) order.get("total_amount")).isEqualByComparingTo("109000");
         assertThat(((Date) order.get("requested_delivery_date")).toLocalDate()).isEqualTo(deliveryDate());
         assertThat(((Number) order.get("version")).longValue()).isZero();
 
@@ -324,7 +329,8 @@ class SalesOrderApiIntegrationTest {
 
     private Map<String, Object> savedOrder(String soNumber) {
         return jdbcTemplate.queryForMap("""
-                select branch_code, status, requested_by, requested_by_name, requested_delivery_date, note, version
+                select branch_code, status, requested_by, requested_by_name, requested_delivery_date, note, version,
+                       priority, total_quantity, total_amount
                 from sales_orders where so_number = ?
                 """, soNumber);
     }
@@ -345,8 +351,8 @@ class SalesOrderApiIntegrationTest {
     private void insertOrder(String soNumber) {
         jdbcTemplate.update("""
                 insert into sales_orders (so_number, branch_code, status, requested_by, requested_by_name,
-                                          requested_at, requested_delivery_date)
-                values (?, 'WH-BR-001', 'REQUESTED', 'BR001', '이상철', ?, ?)
+                                          requested_at, requested_delivery_date, priority, total_quantity, total_amount)
+                values (?, 'WH-BR-001', 'REQUESTED', 'BR001', '이상철', ?, ?, 'NORMAL', 1, 3200)
                 """, soNumber, NOW, deliveryDate());
     }
 
