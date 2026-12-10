@@ -217,7 +217,7 @@ public interface SalesOrderApi {
                 "requestedByName": "이상철",
                 "requestedAt": "2026-12-09T10:30:00",
                 "requestedDeliveryDate": "2026-12-16",
-                "totalQuantity": 12,
+                "totalQuantity": null,
                 "totalAmount": 109000,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -239,7 +239,7 @@ public interface SalesOrderApi {
                     "urgent": true,
                     "delayed": false,
                     "lineCount": 2,
-                    "totalQuantity": 12,
+                    "totalQuantity": null,
                     "totalAmount": 109000,
                     "requestedBy": "BR001",
                     "requestedByName": "이상철",

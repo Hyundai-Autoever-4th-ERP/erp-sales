@@ -53,6 +53,9 @@ public class SalesOrderService {
             "totalQuantity", "totalQuantity",
             "totalAmount", "totalAmount");
 
+    // 정렬 필드 중 값이 비어 있을 수 있는 필드 (단위가 섞인 요청서의 총 수량)
+    private static final String NULLABLE_SORT_PROPERTY = "totalQuantity";
+
     // 정렬 값이 같을 때 순서를 고정하는 기준 (요청 번호는 문자열이라 9999와 10000의 순서가 뒤집혀서 id를 쓴다)
     private static final String TIE_BREAKER = "id";
 
@@ -180,7 +183,9 @@ public class SalesOrderService {
             if (property == null) {
                 throw new BusinessException(ErrorCode.INVALID_REQUEST);
             }
-            orders.add(new Sort.Order(order.getDirection(), property));
+            // 총 수량이 비어 있는 요청서는 방향과 상관없이 맨 뒤로
+            Sort.Order converted = new Sort.Order(order.getDirection(), property);
+            orders.add(property.equals(NULLABLE_SORT_PROPERTY) ? converted.nullsLast() : converted);
         }
         orders.add(Sort.Order.desc(TIE_BREAKER));
         return Sort.by(orders);

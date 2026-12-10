@@ -59,10 +59,10 @@ public class SalesOrder {
     @Column(nullable = false)
     private SalesOrderPriority priority;
 
-    // 총 요청 수량·총 금액 (품목 합계, 목록 정렬용)
-    @Column(nullable = false)
-    private int totalQuantity;
+    // 총 요청 수량 (품목 단위가 모두 같을 때만, 섞이면 null)
+    private Long totalQuantity;
 
+    // 총 금액 (품목별 단가 × 수량 합계, 목록 정렬용)
     @Column(nullable = false)
     private BigDecimal totalAmount;
 
@@ -129,11 +129,19 @@ public class SalesOrder {
     }
 
     // 품목에서 긴급도·총 수량·총 금액을 계산해 헤더에 저장 (품목은 작성 후 바뀌지 않는다)
+    // 총 수량은 int 범위를 넘을 수 있어 long으로 더한다
     private void summarizeLines() {
         this.priority = lines.stream().anyMatch(SalesOrderLine::isUrgent)
                 ? SalesOrderPriority.URGENT : SalesOrderPriority.NORMAL;
-        this.totalQuantity = lines.stream().mapToInt(SalesOrderLine::getQuantity).sum();
+        this.totalQuantity = hasSingleUnit()
+                ? lines.stream().mapToLong(SalesOrderLine::getQuantity).sum() : null;
         this.totalAmount = lines.stream().map(SalesOrderLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    // 모든 품목의 단위가 같은지 (단위가 없는 품목이 있으면 같다고 보지 않는다)
+    private boolean hasSingleUnit() {
+        return lines.stream().allMatch(line -> line.getUnitSnapshot() != null)
+                && lines.stream().map(SalesOrderLine::getUnitSnapshot).distinct().count() == 1;
     }
 
     // 품목 규칙

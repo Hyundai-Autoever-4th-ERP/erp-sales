@@ -48,19 +48,26 @@ ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS priority VARCHAR(16) NOT 
 ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS unit_snapshot VARCHAR(40);
 
 -- 요청서 긴급도·총 수량·총 금액 (품목에서 계산해 작성 시점에 저장, 목록 정렬·필터용)
--- 이 컬럼 추가 전에 만든 요청서는 품목으로 채운 뒤 필수로 바꾼다
+-- 총 수량은 품목 단위가 모두 같을 때만 채운다 (EA와 SET이 섞이면 더할 수 없어 비워 둔다)
+-- 이 컬럼 추가 전에 만든 요청서는 품목으로 채운다
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS priority VARCHAR(16);
-ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_quantity INTEGER;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_quantity BIGINT;
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_amount NUMERIC;
+-- 총 수량을 INTEGER·필수로 만들었던 이전 버전 DB를 BIGINT·선택으로 맞춘다
+ALTER TABLE sales_orders ALTER COLUMN total_quantity TYPE BIGINT;
+ALTER TABLE sales_orders ALTER COLUMN total_quantity DROP NOT NULL;
 UPDATE sales_orders so
 SET priority = CASE
         WHEN EXISTS (SELECT 1 FROM sales_order_lines l WHERE l.sales_order_id = so.id AND l.priority = 'URGENT')
         THEN 'URGENT' ELSE 'NORMAL' END,
-    total_quantity = (SELECT COALESCE(SUM(l.quantity), 0) FROM sales_order_lines l WHERE l.sales_order_id = so.id),
+    total_quantity = (SELECT CASE WHEN COUNT(*) > 0
+                                       AND COUNT(l.unit_snapshot) = COUNT(*)
+                                       AND COUNT(DISTINCT l.unit_snapshot) = 1
+                                  THEN SUM(l.quantity) END
+                      FROM sales_order_lines l WHERE l.sales_order_id = so.id),
     total_amount = (SELECT COALESCE(SUM(l.quantity * l.unit_price_snapshot), 0) FROM sales_order_lines l WHERE l.sales_order_id = so.id)
 WHERE so.total_amount IS NULL;
 ALTER TABLE sales_orders ALTER COLUMN priority SET NOT NULL;
-ALTER TABLE sales_orders ALTER COLUMN total_quantity SET NOT NULL;
 ALTER TABLE sales_orders ALTER COLUMN total_amount SET NOT NULL;
 
 -- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)

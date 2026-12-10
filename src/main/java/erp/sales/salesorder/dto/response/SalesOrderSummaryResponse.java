@@ -21,8 +21,8 @@ public record SalesOrderSummaryResponse(
         boolean delayed,
         @Schema(description = "품목 수", example = "2")
         int lineCount,
-        @Schema(description = "총 요청 수량", example = "12")
-        int totalQuantity,
+        @Schema(description = "총 요청 수량 (품목 단위가 모두 같을 때만, 단위가 섞이면 null → 화면 '–')", example = "12", nullable = true)
+        Long totalQuantity,
         @Schema(description = "총 금액", example = "109000")
         BigDecimal totalAmount,
         @Schema(description = "요청자 사번", example = "BR001")

@@ -318,6 +318,30 @@ class SalesOrderQueryIntegrationTest {
                 .andExpect(jsonPath("$.data.content[2].soNumber").value("SO-2026-0001"));
     }
 
+    @ParameterizedTest(name = "총 수량 {0}")
+    @CsvSource({
+            "asc, SO-2026-0003, SO-2026-0002",
+            "desc, SO-2026-0002, SO-2026-0003"
+    })
+    @DisplayName("단위가 섞인 요청서는 총 수량이 비어 있고, 총 수량 정렬에서 방향과 상관없이 맨 뒤다")
+    void list_mixedUnitsTotalQuantity(String direction, String first, String second) throws Exception {
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", "EA", 10), line("BRK-PAD-FR-001", "브레이크 패드 (전륜)", "SET", 5));
+        saveOrder("SO-2026-0002", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", "EA", 3));
+        saveOrder("SO-2026-0003", "WH-BR-001", SalesOrderStatus.REQUESTED, NOW.minusDays(1), TODAY.plusDays(3),
+                line("OIL-FLT-001", "오일필터", "EA", 1));
+
+        mockMvc.perform(get(URL).param("sort", "totalQuantity," + direction)
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].soNumber").value(first))
+                .andExpect(jsonPath("$.data.content[1].soNumber").value(second))
+                .andExpect(jsonPath("$.data.content[2].soNumber").value("SO-2026-0001"))
+                .andExpect(jsonPath("$.data.content[2].totalQuantity").doesNotExist())
+                .andExpect(jsonPath("$.data.content[2].totalAmount").value(48000.0));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "size=10",
@@ -384,6 +408,10 @@ class SalesOrderQueryIntegrationTest {
 
     private static RequestLine line(String sku, String name, int quantity, SalesOrderPriority priority) {
         return new RequestLine(sku, name, "EA", new BigDecimal("3200"), quantity, priority);
+    }
+
+    private static RequestLine line(String sku, String name, String unit, int quantity) {
+        return new RequestLine(sku, name, unit, new BigDecimal("3200"), quantity, null);
     }
 
     private static String branch(String branchCode) {

@@ -87,7 +87,7 @@ class SalesOrderApiIntegrationTest {
                 .andExpect(jsonPath("$.data.requestedByName").value("이상철"))
                 .andExpect(jsonPath("$.data.requestedAt").value(NOW.toString()))
                 .andExpect(jsonPath("$.data.requestedDeliveryDate").value(deliveryDate().toString()))
-                .andExpect(jsonPath("$.data.totalQuantity").value(12))
+                .andExpect(jsonPath("$.data.totalQuantity").doesNotExist())
                 .andExpect(jsonPath("$.data.totalAmount").value(109000.0))
                 .andExpect(jsonPath("$.data.note").value("정비 대기 차량 2대"))
                 .andExpect(jsonPath("$.data.lines.length()").value(2))
@@ -115,8 +115,8 @@ class SalesOrderApiIntegrationTest {
                 .containsEntry("requested_by", "BR001")
                 .containsEntry("requested_by_name", "이상철")
                 .containsEntry("note", "정비 대기 차량 2대")
-                .containsEntry("priority", "URGENT")
-                .containsEntry("total_quantity", 12);
+                .containsEntry("priority", "URGENT");
+        assertThat(order.get("total_quantity")).isNull();
         assertThat((BigDecimal) order.get("total_amount")).isEqualByComparingTo("109000");
         assertThat(((Date) order.get("requested_delivery_date")).toLocalDate()).isEqualTo(deliveryDate());
         assertThat(((Number) order.get("version")).longValue()).isZero();
@@ -164,7 +164,8 @@ class SalesOrderApiIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.note").doesNotExist())
                 .andExpect(jsonPath("$.data.urgent").value(false))
-                .andExpect(jsonPath("$.data.lines[0].priority").value("NORMAL"));
+                .andExpect(jsonPath("$.data.lines[0].priority").value("NORMAL"))
+                .andExpect(jsonPath("$.data.totalQuantity").value(1));
     }
 
     @ParameterizedTest
