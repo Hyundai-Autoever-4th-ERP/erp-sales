@@ -87,4 +87,9 @@ public class SalesOrderLine {
     public boolean isUrgent() {
         return priority == SalesOrderPriority.URGENT;
     }
+
+    // 품목 금액 (단가 × 수량)
+    public BigDecimal amount() {
+        return unitPriceSnapshot.multiply(BigDecimal.valueOf(quantity));
+    }
 }

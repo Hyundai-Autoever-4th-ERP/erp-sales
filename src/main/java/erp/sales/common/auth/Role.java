@@ -6,5 +6,10 @@ public enum Role {
     HQ_MANAGER,
     HQ_STAFF,
     BRANCH_MANAGER,
-    BRANCH_STAFF
+    BRANCH_STAFF;
+
+    // 지점 사용자인지 (지점 사용자는 자기 지점 데이터만 볼 수 있다)
+    public boolean isBranch() {
+        return this == BRANCH_MANAGER || this == BRANCH_STAFF;
+    }
 }

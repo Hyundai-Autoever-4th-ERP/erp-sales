@@ -43,6 +43,9 @@ class SalesOrderTest {
         assertThat(salesOrder.getLines().get(0).getUnitPriceSnapshot()).isEqualByComparingTo("3200");
         assertThat(salesOrder.getLines().get(0).getQuantity()).isEqualTo(10);
         assertThat(salesOrder.isUrgent()).isTrue();
+        assertThat(salesOrder.getPriority()).isEqualTo(SalesOrderPriority.URGENT);
+        assertThat(salesOrder.getTotalQuantity()).isNull();
+        assertThat(salesOrder.getTotalAmount()).isEqualByComparingTo("224500");
     }
 
     @Test
@@ -52,6 +55,7 @@ class SalesOrderTest {
 
         assertThat(salesOrder.isUrgent()).isFalse();
         assertThat(salesOrder.getLines().get(0).getPriority()).isEqualTo(SalesOrderPriority.NORMAL);
+        assertThat(salesOrder.getPriority()).isEqualTo(SalesOrderPriority.NORMAL);
     }
 
     @ParameterizedTest
@@ -107,6 +111,35 @@ class SalesOrderTest {
     @DisplayName("단가가 음수이면 INVALID_REQUEST")
     void request_negativePrice() {
         assertError(List.of(line("OIL-FLT-001", "오일필터", "-1", 1)), ErrorCode.INVALID_REQUEST);
+    }
+
+    @Test
+    @DisplayName("품목 단위가 모두 같으면 총 수량은 수량 합계다")
+    void totalQuantity_sameUnit() {
+        SalesOrder salesOrder = request(List.of(
+                line("OIL-FLT-001", "오일필터", "EA", "3200", 3, null),
+                line("AIR-FLT-002", "에어필터", "EA", "4500", 4, null)));
+
+        assertThat(salesOrder.getTotalQuantity()).isEqualTo(7L);
+    }
+
+    @Test
+    @DisplayName("총 수량·총 금액은 int 범위를 넘어도 음수가 되지 않는다")
+    void totals_overIntRange() {
+        SalesOrder salesOrder = request(List.of(
+                line("OIL-FLT-001", "오일필터", "EA", "1", Integer.MAX_VALUE, null),
+                line("AIR-FLT-002", "에어필터", "EA", "1", Integer.MAX_VALUE, null)));
+
+        assertThat(salesOrder.getTotalQuantity()).isEqualTo(2L * Integer.MAX_VALUE);
+        assertThat(salesOrder.getTotalAmount()).isEqualByComparingTo(String.valueOf(2L * Integer.MAX_VALUE));
+    }
+
+    @Test
+    @DisplayName("단위가 없는 품목이 있으면 총 수량은 비어 있다")
+    void totalQuantity_unknownUnit() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", null, "3200", 1, null)));
+
+        assertThat(salesOrder.getTotalQuantity()).isNull();
     }
 
     @Test
