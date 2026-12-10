@@ -1,0 +1,55 @@
+package erp.sales.salesorder.dto.response;
+
+import erp.sales.salesorder.SalesOrder;
+import erp.sales.salesorder.SalesOrderStatus;
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+
+// 요청서 상세 (헤더 + 품목 목록). 작성 API의 응답으로도 쓴다
+public record SalesOrderDetailResponse(
+        @Schema(description = "요청 번호", example = "SO-2026-0001")
+        String soNumber,
+        @Schema(description = "요청 지점 코드 (지점 창고 코드)", example = "WH-BR-001")
+        String branchCode,
+        @Schema(description = "상태 (REQUESTED: 승인 대기, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착)", example = "REQUESTED")
+        SalesOrderStatus status,
+        @Schema(description = "긴급 요청서 여부 (긴급 품목이 하나라도 있으면 true)", example = "true")
+        boolean urgent,
+        @Schema(description = "비고", example = "정비 대기 차량 2대", nullable = true)
+        String note,
+        @Schema(description = "요청자 사번", example = "BR001")
+        String requestedBy,
+        @Schema(description = "요청자 이름 (요청 시점 이름)", example = "이상철")
+        String requestedByName,
+        @Schema(description = "요청 시각", example = "2026-12-09T10:30:00")
+        LocalDateTime requestedAt,
+        @Schema(description = "도착 희망일", example = "2026-12-16")
+        LocalDate requestedDeliveryDate,
+        @Schema(description = "총 요청 수량 (품목 단위가 모두 같을 때만, 단위가 섞이면 null → 화면 '–')", example = "12", nullable = true)
+        Long totalQuantity,
+        @Schema(description = "총 금액 (품목별 단가 × 수량 합계)", example = "109000")
+        BigDecimal totalAmount,
+        @Schema(description = "품목 목록 (라인 번호 순)")
+        List<SalesOrderLineResponse> lines
+) {
+
+    public static SalesOrderDetailResponse from(SalesOrder salesOrder) {
+        return new SalesOrderDetailResponse(
+                salesOrder.getSoNumber(),
+                salesOrder.getBranchCode(),
+                salesOrder.getStatus(),
+                salesOrder.isUrgent(),
+                salesOrder.getNote(),
+                salesOrder.getRequestedBy(),
+                salesOrder.getRequestedByName(),
+                salesOrder.getRequestedAt(),
+                salesOrder.getRequestedDeliveryDate(),
+                salesOrder.getTotalQuantity(),
+                salesOrder.getTotalAmount(),
+                salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
+    }
+}

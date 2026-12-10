@@ -1,0 +1,274 @@
+package erp.sales.salesorder;
+
+import erp.sales.client.item.ItemClient;
+import erp.sales.client.item.ItemInfo;
+import erp.sales.common.auth.AuthUser;
+import erp.sales.common.error.BusinessException;
+import erp.sales.common.error.ErrorCode;
+import erp.sales.common.response.PageResponse;
+import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
+import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
+import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
+import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
+import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
+import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
+import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+@Service
+@Transactional(readOnly = true)
+@RequiredArgsConstructor
+public class SalesOrderService {
+
+    // 업무 기준 시간대
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
+
+    // 요청 번호 형식 (SO-연도-순번, 순번은 최소 4자리로 앞을 0으로 채움. 예: SO-2026-0001, SO-2026-10000)
+    private static final String SO_NUMBER_FORMAT = "SO-%d-%04d";
+
+    // 요청 번호 UNIQUE 제약 이름(schema.sql)과 PostgreSQL의 UNIQUE 위반 코드
+    private static final String SO_NUMBER_UNIQUE = "sales_orders_so_number_key";
+    private static final String UNIQUE_VIOLATION = "23505";
+
+    // 목록 정렬을 허용하는 필드 → 엔티티 경로 (그 외 필드는 400)
+    private static final Map<String, String> SORT_PROPERTIES = Map.of(
+            "requestedAt", "requestedAt",
+            "requestedDeliveryDate", "requestedDeliveryDate",
+            "totalQuantity", "totalQuantity",
+            "totalAmount", "totalAmount");
+
+    // 정렬 필드 중 값이 비어 있을 수 있는 필드 (단위가 섞인 요청서의 총 수량)
+    private static final String NULLABLE_SORT_PROPERTY = "totalQuantity";
+
+    // 정렬 값이 같을 때 순서를 고정하는 기준 (요청 번호는 문자열이라 9999와 10000의 순서가 뒤집혀서 id를 쓴다)
+    private static final String TIE_BREAKER = "id";
+
+    // 상태를 고르지 않았을 때 목록에 보이는 상태 (거절은 직접 골랐을 때만, 이슈 #6)
+    // 새 상태가 생기면 기본 목록에 넣을지 여기서 정한다
+    private static final List<SalesOrderStatus> DEFAULT_STATUSES = List.of(
+            SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED,
+            SalesOrderStatus.SHIPPED, SalesOrderStatus.RECEIVED);
+
+    // 목록 페이지 크기 (화면 SO-01·SO-04 선택지)
+    private static final Set<Integer> PAGE_SIZES = Set.of(10, 20, 50);
+
+    // 요청일 기간: 생략하면 최근 90일, 최대 365일 (목록·KPI 공통)
+    private static final int DEFAULT_PERIOD_DAYS = 90;
+    private static final int MAX_PERIOD_DAYS = 365;
+
+    // 생성자 주입
+    private final SalesOrderRepository salesOrderRepository;
+    private final ItemClient itemClient;
+    // 현재 시각 (테스트에서 날짜를 고정할 수 있게 주입받는다)
+    private final Clock clock;
+
+    // 요청서 작성: 바로 REQUESTED로 저장하고, 품목의 부품명·단가는 지금 Item 값을 복사한다
+    // 요청 지점·요청자는 컨트롤러가 로그인 토큰에서 꺼내 넘겨준다
+    @Transactional
+    public SalesOrderDetailResponse createSalesOrder(SalesOrderCreateRequest request, String branchCode,
+                                                     String requestedBy, String requestedByName) {
+        // 같은 SKU가 두 줄이면 400 (부품 조회 전에)
+        validateUniqueSkus(request.lines());
+
+        // 도착 희망일이 오늘 ~ 60일 이후가 아니면 400 (부품 조회 전에)
+        LocalDateTime now = LocalDateTime.now(clock.withZone(BUSINESS_ZONE));
+        SalesOrder.validateDeliveryDate(now, request.requestedDeliveryDate());
+
+        // 부품: 지금 이름·단가를 가져와 스냅샷으로 쓴다 (없으면 404, 거래 중단이면 409)
+        List<RequestLine> requestLines = toRequestLines(request.lines());
+
+        SalesOrder salesOrder = SalesOrder.request(nextSoNumber(now.getYear()), branchCode, request.note(),
+                requestedBy, requestedByName, now, request.requestedDeliveryDate(), requestLines);
+
+        try {
+            // 바로 INSERT를 실행해서 요청 번호 UNIQUE 위반을 이 자리에서 잡는다
+            salesOrderRepository.saveAndFlush(salesOrder);
+        } catch (DataIntegrityViolationException e) {
+            // 동시에 작성되어 같은 번호를 받은 경우 → DB UNIQUE 제약이 막음 → 409 (다시 요청하면 다음 번호를 받는다)
+            if (isSoNumberConflict(e)) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_NUMBER_CONFLICT);
+            }
+            throw e;
+        }
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 목록 조회 (SO-01 본사·SO-04 지점). 지점 사용자는 자기 지점만, 본사는 지점 코드로 거를 수 있다
+    public PageResponse<SalesOrderSummaryResponse> getSalesOrders(SalesOrderSearchCondition condition,
+                                                                  Pageable pageable, AuthUser user) {
+        String scope = branchScope(user);
+        String branchCode = scope != null ? scope : blankToNull(condition.branchCode());
+
+        // 페이지 크기·정렬 검사
+        if (!PAGE_SIZES.contains(pageable.getPageSize())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        Pageable sortedPageable = PageRequest.of(
+                pageable.getPageNumber(), pageable.getPageSize(), toSort(pageable.getSort()));
+
+        LocalDate today = today();
+        RequestedPeriod period = resolvePeriod(condition.from(), condition.to(), today);
+
+        return PageResponse.from(salesOrderRepository.search(branchCode, toStatuses(condition.statuses()),
+                period.start(), period.end(), condition.delayed(), today,
+                toPattern(condition.keyword()), sortedPageable));
+    }
+
+    // 상세 조회 (SO-02). 지점 사용자가 다른 지점 요청서를 보면 없는 것과 같게 404
+    public SalesOrderDetailResponse getSalesOrder(String soNumber, AuthUser user) {
+        String scope = branchScope(user);
+        SalesOrder salesOrder = salesOrderRepository.findDetailBySoNumber(soNumber)
+                .filter(order -> scope == null || scope.equals(order.getBranchCode()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // KPI 요약 (SO-01·SO-04 상단 카드). 지점 사용자는 자기 지점만, 요청일 기간은 목록과 같은 규칙
+    // (카드를 눌러 여는 목록과 건수가 같도록)
+    public SalesOrderKpiResponse getKpi(LocalDate from, LocalDate to, AuthUser user) {
+        String scope = branchScope(user);
+        LocalDate today = today();
+        RequestedPeriod period = resolvePeriod(from, to, today);
+        return salesOrderRepository.summarize(scope, period.start(), period.end(), today);
+    }
+
+    // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)
+    // 지점 사용자인데 지점 코드가 없으면 null(전체)이 되지 않게 403
+    private String branchScope(AuthUser user) {
+        if (!user.role().isBranch()) {
+            return null;
+        }
+        if (user.tenancyCode() == null || user.tenancyCode().isBlank()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return user.tenancyCode();
+    }
+
+    // 업무 기준 오늘 (지연 판정·기본 기간 기준)
+    private LocalDate today() {
+        return LocalDate.now(clock.withZone(BUSINESS_ZONE));
+    }
+
+    // 요청일 기간: 둘 다 생략하면 최근 90일(오늘 포함), from 0시부터 to 다음 날 0시 전까지
+    // 하나만 보내거나, 시작일이 종료일보다 늦거나, 365일을 넘으면 400
+    private RequestedPeriod resolvePeriod(LocalDate from, LocalDate to, LocalDate today) {
+        if (from == null && to == null) {
+            from = today.minusDays(DEFAULT_PERIOD_DAYS - 1);
+            to = today;
+        }
+        if (from == null || to == null
+                || from.isAfter(to)
+                || ChronoUnit.DAYS.between(from, to) >= MAX_PERIOD_DAYS) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        return new RequestedPeriod(from.atStartOfDay(), to.plusDays(1).atStartOfDay());
+    }
+
+    // 상태: 빈 값(null)은 무시하고, 고른 상태가 없으면 기본 목록 상태
+    private List<SalesOrderStatus> toStatuses(List<SalesOrderStatus> requested) {
+        List<SalesOrderStatus> statuses = requested == null ? List.of()
+                : requested.stream().filter(Objects::nonNull).toList();
+        return statuses.isEmpty() ? DEFAULT_STATUSES : statuses;
+    }
+
+    // 요청 정렬을 엔티티 경로로 바꾸고, 마지막에 id 내림차순을 붙여 순서를 고정한다
+    private Sort toSort(Sort requested) {
+        List<Sort.Order> orders = new ArrayList<>();
+        for (Sort.Order order : requested) {
+            String property = SORT_PROPERTIES.get(order.getProperty());
+            if (property == null) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
+            // 총 수량이 비어 있는 요청서는 방향과 상관없이 맨 뒤로
+            Sort.Order converted = new Sort.Order(order.getDirection(), property);
+            orders.add(property.equals(NULLABLE_SORT_PROPERTY) ? converted.nullsLast() : converted);
+        }
+        orders.add(Sort.Order.desc(TIE_BREAKER));
+        return Sort.by(orders);
+    }
+
+    // 검색어 정리
+    private String toPattern(String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return null;
+        }
+        // LIKE 특수문자를 글자 그대로 찾도록 \를 붙인다 (\ 자체를 먼저 바꿔야 뒤에서 붙인 \와 섞이지 않는다)
+        String escaped = keyword.trim().toLowerCase()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        return "%" + escaped + "%";
+    }
+
+    // 빈 문자열은 조건 없음으로 본다
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    // 같은 SKU가 두 줄이면 400 (부품을 조회하기 전에 확인해야 없는·거래 중단 SKU를 두 줄 보내도 404·409가 아니라 400이 된다)
+    private void validateUniqueSkus(List<SalesOrderLineRequest> lines) {
+        long distinctSkus = lines.stream().map(SalesOrderLineRequest::sku).distinct().count();
+        if (distinctSkus != lines.size()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+
+    // 요청 품목 + Item 부품 정보 → 도메인이 쓰는 작성 재료
+    private List<RequestLine> toRequestLines(List<SalesOrderLineRequest> lines) {
+        Map<String, ItemInfo> items = itemClient.findBySkus(
+                lines.stream().map(SalesOrderLineRequest::sku).toList());
+
+        List<RequestLine> requestLines = new ArrayList<>();
+        for (SalesOrderLineRequest line : lines) {
+            requestLines.add(toRequestLine(items.get(line.sku()), line));
+        }
+        return requestLines;
+    }
+
+    // Item 부품 하나 → 작성 재료 (없으면 404, 거래 중단이면 409)
+    private RequestLine toRequestLine(ItemInfo item, SalesOrderLineRequest line) {
+        if (item == null) {
+            throw new BusinessException(ErrorCode.ITEM_NOT_FOUND);
+        }
+        if (!item.active()) {
+            throw new BusinessException(ErrorCode.ITEM_INACTIVE);
+        }
+        return new RequestLine(item.sku(), item.name(), item.unit(), item.unitPrice(), line.quantity(), line.priority());
+    }
+
+    // 다음 요청 번호 (해당 연도 가장 큰 순번 + 1)
+    private String nextSoNumber(int year) {
+        String prefix = "SO-" + year + "-";
+        int next = salesOrderRepository.findMaxSoSequence(prefix + "%", prefix.length() + 1)
+                .orElse(0) + 1;
+        return String.format(SO_NUMBER_FORMAT, year, next);
+    }
+
+    // 요청 번호 UNIQUE 위반일 때만 true. 다른 무결성 오류는 다시 시도해도 성공할 수 없으므로 그대로 던진다 (→ 500)
+    private boolean isSoNumberConflict(DataIntegrityViolationException e) {
+        return e.getCause() instanceof ConstraintViolationException violation
+                && UNIQUE_VIOLATION.equals(violation.getSQLState())
+                && SO_NUMBER_UNIQUE.equals(violation.getConstraintName());
+    }
+
+    // 요청일 기간 (시작 시각 포함, 끝 시각 제외)
+    private record RequestedPeriod(LocalDateTime start, LocalDateTime end) {
+    }
+}
