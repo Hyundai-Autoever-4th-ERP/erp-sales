@@ -26,7 +26,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 @Service
 @Transactional(readOnly = true)
@@ -65,7 +69,7 @@ public class SalesOrderService {
     // 목록 페이지 크기 (화면 SO-01·SO-04 선택지)
     private static final Set<Integer> PAGE_SIZES = Set.of(10, 20, 50);
 
-    // 목록 기간: 생략하면 최근 90일, 최대 365일
+    // 요청일 기간: 생략하면 최근 90일, 최대 365일 (목록·KPI 공통)
     private static final int DEFAULT_PERIOD_DAYS = 90;
     private static final int MAX_PERIOD_DAYS = 365;
 
@@ -119,22 +123,11 @@ public class SalesOrderService {
         Pageable sortedPageable = PageRequest.of(
                 pageable.getPageNumber(), pageable.getPageSize(), toSort(pageable.getSort()));
 
-        // 요청일 기간: 둘 다 생략하면 최근 90일(오늘 포함), from 0시부터 to 다음 날 0시 전까지
         LocalDate today = today();
-        LocalDate from = condition.from();
-        LocalDate to = condition.to();
-        if (from == null && to == null) {
-            from = today.minusDays(DEFAULT_PERIOD_DAYS - 1);
-            to = today;
-        }
-        validatePeriod(from, to);
-
-        // 상태를 고르지 않으면 전체
-        List<SalesOrderStatus> statuses = condition.statuses() == null || condition.statuses().isEmpty()
-                ? List.of(SalesOrderStatus.values()) : condition.statuses();
+        RequestedPeriod period = resolvePeriod(condition.from(), condition.to(), today);
 
         return PageResponse.from(salesOrderRepository.search(branchCode, toStatuses(condition.statuses()),
-                from.atStartOfDay(), to.plusDays(1).atStartOfDay(), condition.delayed(), today,
+                period.start(), period.end(), condition.delayed(), today,
                 toPattern(condition.keyword()), sortedPageable));
     }
 
@@ -147,9 +140,13 @@ public class SalesOrderService {
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
-    // KPI 요약 (SO-01·SO-04 상단 카드). 지점 사용자는 자기 지점만, 본사·관리자는 전체
-    public SalesOrderKpiResponse getKpi(AuthUser user) {
-        return salesOrderRepository.summarize(branchScope(user), today());
+    // KPI 요약 (SO-01·SO-04 상단 카드). 지점 사용자는 자기 지점만, 요청일 기간은 목록과 같은 규칙
+    // (카드를 눌러 여는 목록과 건수가 같도록)
+    public SalesOrderKpiResponse getKpi(LocalDate from, LocalDate to, AuthUser user) {
+        String scope = branchScope(user);
+        LocalDate today = today();
+        RequestedPeriod period = resolvePeriod(from, to, today);
+        return salesOrderRepository.summarize(scope, period.start(), period.end(), today);
     }
 
     // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)
@@ -164,18 +161,24 @@ public class SalesOrderService {
         return user.tenancyCode();
     }
 
-    // 업무 기준 오늘 (지연 판정 기준)
+    // 업무 기준 오늘 (지연 판정·기본 기간 기준)
     private LocalDate today() {
         return LocalDate.now(clock.withZone(BUSINESS_ZONE));
     }
 
-    // 기간은 둘 다 있어야 하고, 시작일이 종료일보다 늦거나 365일을 넘으면 400
-    private void validatePeriod(LocalDate from, LocalDate to) {
+    // 요청일 기간: 둘 다 생략하면 최근 90일(오늘 포함), from 0시부터 to 다음 날 0시 전까지
+    // 하나만 보내거나, 시작일이 종료일보다 늦거나, 365일을 넘으면 400
+    private RequestedPeriod resolvePeriod(LocalDate from, LocalDate to, LocalDate today) {
+        if (from == null && to == null) {
+            from = today.minusDays(DEFAULT_PERIOD_DAYS - 1);
+            to = today;
+        }
         if (from == null || to == null
                 || from.isAfter(to)
                 || ChronoUnit.DAYS.between(from, to) >= MAX_PERIOD_DAYS) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+        return new RequestedPeriod(from.atStartOfDay(), to.plusDays(1).atStartOfDay());
     }
 
     // 상태: 빈 값(null)은 무시하고, 고른 상태가 없으면 기본 목록 상태
@@ -263,5 +266,9 @@ public class SalesOrderService {
         return e.getCause() instanceof ConstraintViolationException violation
                 && UNIQUE_VIOLATION.equals(violation.getSQLState())
                 && SO_NUMBER_UNIQUE.equals(violation.getConstraintName());
+    }
+
+    // 요청일 기간 (시작 시각 포함, 끝 시각 제외)
+    private record RequestedPeriod(LocalDateTime start, LocalDateTime end) {
     }
 }

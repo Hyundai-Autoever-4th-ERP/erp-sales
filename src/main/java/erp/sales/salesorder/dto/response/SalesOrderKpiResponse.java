@@ -2,7 +2,7 @@ package erp.sales.salesorder.dto.response;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
-// 발주 요청서 KPI 요약 (SO-01 본사·SO-04 지점 상단 카드, 목록 검색 조건과 상관없는 전체 현황)
+// 발주 요청서 KPI 요약 (SO-01 본사·SO-04 지점 상단 카드, 요청일 기간은 목록과 같은 기준)
 public record SalesOrderKpiResponse(
         @Schema(description = "전체 (거절 제외)", example = "6")
         long activeTotal,

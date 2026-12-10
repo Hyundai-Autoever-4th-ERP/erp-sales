@@ -52,9 +52,9 @@ public class SalesOrderController implements SalesOrderApi {
         return ApiResult.success(salesOrderService.getSalesOrder(soNumber, user));
     }
 
-    // KPI 요약 (SO-01·SO-04 상단 카드)
+    // KPI 요약 (SO-01·SO-04 상단 카드) → 요청일 기간은 목록과 같은 규칙
     @Override
-    public ApiResult<SalesOrderKpiResponse> getKpi(AuthUser user) {
-        return ApiResult.success(salesOrderService.getKpi(user));
+    public ApiResult<SalesOrderKpiResponse> getKpi(AuthUser user, LocalDate from, LocalDate to) {
+        return ApiResult.success(salesOrderService.getKpi(from, to, user));
     }
 }

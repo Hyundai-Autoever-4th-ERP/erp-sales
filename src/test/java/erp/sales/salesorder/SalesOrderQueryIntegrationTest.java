@@ -157,6 +157,58 @@ class SalesOrderQueryIntegrationTest {
     }
 
     @Test
+    @DisplayName("KPI도 기간을 생략하면 최근 90일 요청서만 세고, 기간을 보내면 그 기간으로 센다")
+    void kpi_period() throws Exception {
+        LocalDateTime old = TODAY.minusDays(100).atTime(9, 0);
+        saveOrder("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, old, old.toLocalDate().plusDays(1),
+                line("OIL-FLT-001", "오일필터", 1, null));
+
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(0))
+                .andExpect(jsonPath("$.data.requested").value(0))
+                .andExpect(jsonPath("$.data.delayed").value(0));
+
+        mockMvc.perform(get(URL + "/summary")
+                        .param("from", old.toLocalDate().toString()).param("to", TODAY.toString())
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(1))
+                .andExpect(jsonPath("$.data.requested").value(1))
+                .andExpect(jsonPath("$.data.delayed").value(1));
+    }
+
+    @Test
+    @DisplayName("KPI 숫자는 같은 기간의 기본 목록·지연 목록 건수와 같다")
+    void kpi_matchesList() throws Exception {
+        saveKpiOrders();
+        LocalDateTime old = TODAY.minusDays(100).atTime(9, 0);
+        saveOrder("SO-2026-0008", "WH-BR-001", SalesOrderStatus.REQUESTED, old, old.toLocalDate().plusDays(1),
+                line("OIL-FLT-001", "오일필터", 1, null));
+
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(jsonPath("$.data.activeTotal").value(6))
+                .andExpect(jsonPath("$.data.delayed").value(2));
+        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(jsonPath("$.data.totalElements").value(6));
+        mockMvc.perform(get(URL).param("delayed", "true").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(jsonPath("$.data.totalElements").value(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "from=2026-12-01",
+            "from=2026-12-09&to=2026-12-01",
+            "from=2025-12-09&to=2026-12-09"
+    })
+    @DisplayName("KPI 기간이 잘못되면 400과 INVALID_REQUEST를 반환한다")
+    void kpi_invalidPeriod(String query) throws Exception {
+        mockMvc.perform(get(URL + "/summary?" + query).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
     @DisplayName("지점 사용자는 목록에서 자기 지점 요청서만 본다 (다른 지점 코드를 보내도 무시)")
     void list_branchSeesOwnOnly() throws Exception {
         save("SO-2026-0001", "WH-BR-001", SalesOrderStatus.REQUESTED, TODAY.plusDays(3), SalesOrderPriority.NORMAL);

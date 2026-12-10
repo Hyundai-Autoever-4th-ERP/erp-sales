@@ -78,7 +78,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                                            Pageable pageable);
 
     // KPI 요약: 조건마다 해당하는 행만 세서, 한 번의 쿼리로 카드 숫자를 만든다
-    // branchCode가 null이면 전체 지점
+    // branchCode가 null이면 전체 지점, 요청일 기간은 목록과 같은 기준
     @Query("""
             select new erp.sales.salesorder.dto.response.SalesOrderKpiResponse(
                 count(case when so.status <> erp.sales.salesorder.SalesOrderStatus.REJECTED then 1 end),
@@ -91,6 +91,11 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                                 and so.requestedDeliveryDate < :today then 1 end))
             from SalesOrder so
             where (:branchCode is null or so.branchCode = :branchCode)
+              and so.requestedAt >= :from
+              and so.requestedAt < :to
             """)
-    SalesOrderKpiResponse summarize(@Param("branchCode") String branchCode, @Param("today") LocalDate today);
+    SalesOrderKpiResponse summarize(@Param("branchCode") String branchCode,
+                                    @Param("from") LocalDateTime from,
+                                    @Param("to") LocalDateTime to,
+                                    @Param("today") LocalDate today);
 }

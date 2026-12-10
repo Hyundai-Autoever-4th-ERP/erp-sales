@@ -156,17 +156,32 @@ public interface SalesOrderApi {
 
             **동작 규칙**
             - 본사·관리자는 전체 지점, 지점 사용자는 **자기 지점** 요청서만 셉니다.
-            - 목록의 검색 조건과 상관없는 전체 현황입니다.
-            - `activeTotal`: 거절을 뺀 전체
+            - 요청일 기간은 **목록과 같은 규칙**입니다. `from`, `to`를 둘 다 보내거나 둘 다 생략하고,
+              생략하면 **최근 90일**(오늘 포함), 최대 365일입니다. 카드를 눌러 같은 기간의 목록을 열면 건수가 같습니다.
+            - 기간 외의 목록 검색 조건(상태·지점·검색어)은 적용하지 않습니다.
+            - `activeTotal`: 거절을 뺀 전체 (상태를 고르지 않은 목록의 건수와 같음)
             - `requested`: 승인 대기, `approved`: 출고 대기, `shipped`: 배송 중(지점 화면의 도착 대기)
-            - `delayed`: 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은 요청서 (승인 대기·출고 대기·배송 중에 포함)
+            - `delayed`: 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은 요청서 (`delayed=true` 목록의 건수와 같음)
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = KPI_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = """
+            요청 값 오류
+            - 날짜 형식 오류 (`yyyy-MM-dd`가 아님)
+            - `from`, `to` 중 하나만 보냄, `from`이 `to`보다 늦음, 기간이 365일을 넘음
+            """,
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
     @RequireRoles({Role.ADMIN, Role.HQ_MANAGER, Role.HQ_STAFF, Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @GetMapping("/summary")
-    ApiResult<SalesOrderKpiResponse> getKpi(@Parameter(hidden = true) @CurrentUser AuthUser user);
+    ApiResult<SalesOrderKpiResponse> getKpi(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청일 시작 (yyyy-MM-dd, to와 함께 사용)", example = "2026-11-01")
+            @RequestParam(name = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @Parameter(description = "요청일 끝 (yyyy-MM-dd, 이 날짜 포함, from과 함께 사용)", example = "2026-12-09")
+            @RequestParam(name = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to);
 
     @Operation(summary = "지점 발주 요청서 상세 조회", description = """
             요청 번호로 요청서 한 건의 헤더와 품목 목록을 조회합니다. (화면 SO-02)
