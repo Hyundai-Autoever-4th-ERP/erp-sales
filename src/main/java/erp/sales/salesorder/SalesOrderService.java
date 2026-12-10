@@ -26,10 +26,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 
 @Service
 @Transactional(readOnly = true)
@@ -58,6 +55,12 @@ public class SalesOrderService {
 
     // 정렬 값이 같을 때 순서를 고정하는 기준 (요청 번호는 문자열이라 9999와 10000의 순서가 뒤집혀서 id를 쓴다)
     private static final String TIE_BREAKER = "id";
+
+    // 상태를 고르지 않았을 때 목록에 보이는 상태 (거절은 직접 골랐을 때만, 이슈 #6)
+    // 새 상태가 생기면 기본 목록에 넣을지 여기서 정한다
+    private static final List<SalesOrderStatus> DEFAULT_STATUSES = List.of(
+            SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED,
+            SalesOrderStatus.SHIPPED, SalesOrderStatus.RECEIVED);
 
     // 목록 페이지 크기 (화면 SO-01·SO-04 선택지)
     private static final Set<Integer> PAGE_SIZES = Set.of(10, 20, 50);
@@ -130,7 +133,7 @@ public class SalesOrderService {
         List<SalesOrderStatus> statuses = condition.statuses() == null || condition.statuses().isEmpty()
                 ? List.of(SalesOrderStatus.values()) : condition.statuses();
 
-        return PageResponse.from(salesOrderRepository.search(branchCode, statuses,
+        return PageResponse.from(salesOrderRepository.search(branchCode, toStatuses(condition.statuses()),
                 from.atStartOfDay(), to.plusDays(1).atStartOfDay(), condition.delayed(), today,
                 toPattern(condition.keyword()), sortedPageable));
     }
@@ -173,6 +176,13 @@ public class SalesOrderService {
                 || ChronoUnit.DAYS.between(from, to) >= MAX_PERIOD_DAYS) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+    }
+
+    // 상태: 빈 값(null)은 무시하고, 고른 상태가 없으면 기본 목록 상태
+    private List<SalesOrderStatus> toStatuses(List<SalesOrderStatus> requested) {
+        List<SalesOrderStatus> statuses = requested == null ? List.of()
+                : requested.stream().filter(Objects::nonNull).toList();
+        return statuses.isEmpty() ? DEFAULT_STATUSES : statuses;
     }
 
     // 요청 정렬을 엔티티 경로로 바꾸고, 마지막에 id 내림차순을 붙여 순서를 고정한다

@@ -228,6 +228,38 @@ class SalesOrderQueryIntegrationTest {
     }
 
     @Test
+    @DisplayName("상태를 고르지 않으면 거절 건을 빼고 조회한다")
+    void list_defaultExcludesRejected() throws Exception {
+        saveKpiOrders();
+
+        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(6));
+    }
+
+    @Test
+    @DisplayName("거절 상태를 직접 고르면 거절 건을 조회한다")
+    void list_rejectedWhenSelected() throws Exception {
+        saveKpiOrders();
+
+        mockMvc.perform(get(URL).param("status", "REJECTED")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0005"));
+    }
+
+    @Test
+    @DisplayName("status를 빈 값으로 보내면 고르지 않은 것과 같다")
+    void list_emptyStatus() throws Exception {
+        saveKpiOrders();
+
+        mockMvc.perform(get(URL + "?status=").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(6));
+    }
+
+    @Test
     @DisplayName("delayed=true면 지연 요청서만 조회한다")
     void list_delayed() throws Exception {
         saveKpiOrders();

@@ -108,7 +108,7 @@ public interface SalesOrderApi {
             - 지점 사용자는 **자기 지점** 요청서만 조회합니다. `branchCode`를 보내도 무시합니다.
             - 본사·관리자는 전체 지점을 조회하고, `branchCode`로 한 지점만 거를 수 있습니다.
             - 모든 검색 조건은 선택입니다. 여러 개를 보내면 모두 만족하는 요청서만 조회합니다.
-            - `status`는 여러 개를 보낼 수 있습니다. 예: `status=REQUESTED&status=APPROVED&status=SHIPPED`(진행 중)
+            - `status`는 여러 개를 보낼 수 있습니다. 예: `status=REQUESTED&status=APPROVED&status=SHIPPED`(진행 중) 생략하면 **거절(`REJECTED`)을 뺀** 전체이고, 거절 건은 `status=REJECTED`로 직접 골랐을 때만 조회합니다.
             - `from`, `to`는 요청일 기준이며 **둘 다 보내거나 둘 다 생략**합니다. 두 날짜를 포함하고, 최대 365일입니다.
               둘 다 생략하면 **최근 90일**(오늘 포함)입니다.
             - `delayed=true`는 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은(승인 대기·출고 대기·배송 중) 요청서만 조회합니다.
@@ -135,7 +135,7 @@ public interface SalesOrderApi {
     @GetMapping
     ApiResult<PageResponse<SalesOrderSummaryResponse>> getSalesOrders(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
-            @Parameter(description = "상태 (여러 개 가능, 생략: 전체)")
+            @Parameter(description = "상태 (여러 개 가능, 생략: 거절을 뺀 전체)")
             @RequestParam(name = "status", required = false) List<SalesOrderStatus> status,
             @Parameter(description = "지점 코드 (본사만 사용, 정확히 일치)", example = "WH-BR-001")
             @RequestParam(name = "branchCode", required = false) String branchCode,
