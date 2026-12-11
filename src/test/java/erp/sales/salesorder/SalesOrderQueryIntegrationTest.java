@@ -449,7 +449,7 @@ class SalesOrderQueryIntegrationTest {
             "from=2026-13-01&to=2026-12-09",
             "size=30",
             "sort=note,asc",
-            "status=DRAFT",
+            "status=CANCELED",
             "delayed=abc"
     })
     @DisplayName("잘못된 목록 조건이면 400과 INVALID_REQUEST를 반환한다")

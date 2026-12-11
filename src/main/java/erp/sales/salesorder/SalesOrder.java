@@ -69,6 +69,15 @@ public class SalesOrder {
     // 비고
     private String note;
 
+    // 취소자 사번, 취소 시점 이름, 취소 시각, 취소 사유 (취소 전에는 null)
+    private String cancelledBy;
+
+    private String cancelledByName;
+
+    private LocalDateTime cancelledAt;
+
+    private String cancelReason;
+
     // 버전 (낙관적 락): 승인·거절·출고가 동시에 들어와도 하나만 성공한다
     @Version
     private Long version;
@@ -80,7 +89,7 @@ public class SalesOrder {
 
     // 생성 메서드만 열어 두고 생성자는 private로 막기
     private SalesOrder(String soNumber, String branchCode, String note, String requestedBy, String requestedByName,
-                       LocalDateTime requestedAt, LocalDate requestedDeliveryDate) {
+                       LocalDateTime requestedAt, LocalDate requestedDeliveryDate, SalesOrderStatus status) {
         this.soNumber = soNumber;
         this.branchCode = branchCode;
         this.note = note;
@@ -88,23 +97,74 @@ public class SalesOrder {
         this.requestedByName = requestedByName;
         this.requestedAt = requestedAt;
         this.requestedDeliveryDate = requestedDeliveryDate;
-        this.status = SalesOrderStatus.REQUESTED;
+        this.status = status;
     }
 
     // 요청서 작성: 작성하면 바로 본사에 제출된 상태(REQUESTED), 품목은 적은 순서대로 라인 번호 1, 2, 3...
     public static SalesOrder request(String soNumber, String branchCode, String note,
                                      String requestedBy, String requestedByName, LocalDateTime requestedAt,
                                      LocalDate requestedDeliveryDate, List<RequestLine> requestLines) {
+        return create(SalesOrderStatus.REQUESTED, soNumber, branchCode, note, requestedBy, requestedByName,
+                requestedAt, requestedDeliveryDate, requestLines);
+    }
+
+    // 임시저장: 작성 중(DRAFT)으로 저장하고, 요청 시각은 저장 시각으로 두었다가 제출할 때 바꾼다
+    public static SalesOrder draft(String soNumber, String branchCode, String note,
+                                   String requestedBy, String requestedByName, LocalDateTime savedAt,
+                                   LocalDate requestedDeliveryDate, List<RequestLine> requestLines) {
+        return create(SalesOrderStatus.DRAFT, soNumber, branchCode, note, requestedBy, requestedByName,
+                savedAt, requestedDeliveryDate, requestLines);
+    }
+
+    // 작성·임시저장 공통: 도착 희망일·품목을 검사하고 품목에 라인 번호를 매긴다
+    private static SalesOrder create(SalesOrderStatus status, String soNumber, String branchCode, String note,
+                                     String requestedBy, String requestedByName, LocalDateTime requestedAt,
+                                     LocalDate requestedDeliveryDate, List<RequestLine> requestLines) {
         validateDeliveryDate(requestedAt, requestedDeliveryDate);
         validateLines(requestLines);
 
         SalesOrder salesOrder = new SalesOrder(soNumber, branchCode, note, requestedBy, requestedByName,
-                requestedAt, requestedDeliveryDate);
-        for (int i = 0; i < requestLines.size(); i++) {
-            salesOrder.lines.add(SalesOrderLine.create(salesOrder, i + 1, requestLines.get(i)));
-        }
-        salesOrder.summarizeLines();
+                requestedAt, requestedDeliveryDate, status);
+        salesOrder.replaceLines(requestLines);
         return salesOrder;
+    }
+
+    // 초안 수정: 작성 중(DRAFT)인 요청서만 고칠 수 있다
+    // 헤더는 받은 값으로 바꾸고, 품목은 보냈을 때(null이 아닐 때)만 통째로 바꾼다
+    public void revise(LocalDate requestedDeliveryDate, String note, List<RequestLine> requestLines,
+                       LocalDateTime now) {
+        requireStatus(SalesOrderStatus.DRAFT);
+        validateDeliveryDate(now, requestedDeliveryDate);
+        if (requestLines != null) {
+            validateLines(requestLines);
+            replaceLines(requestLines);
+        }
+        this.requestedDeliveryDate = requestedDeliveryDate;
+        this.note = note;
+    }
+
+    // 제출: 작성 중(DRAFT) → 승인 대기(REQUESTED), 요청 시각을 제출 시각으로 바꾼다
+    // 임시저장해 둔 사이 도착 희망일이 지났으면 제출할 수 없다
+    public void submit(LocalDateTime submittedAt) {
+        requireStatus(SalesOrderStatus.DRAFT);
+        validateDeliveryDate(submittedAt, requestedDeliveryDate);
+        this.status = SalesOrderStatus.REQUESTED;
+        this.requestedAt = submittedAt;
+    }
+
+    // 취소: 승인 전(DRAFT, REQUESTED)인 요청서만 취소할 수 있고, 취소 사유는 반드시 남긴다
+    public void cancel(String cancelledBy, String cancelledByName, LocalDateTime cancelledAt, String cancelReason) {
+        if (cancelReason == null || cancelReason.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (status != SalesOrderStatus.DRAFT && status != SalesOrderStatus.REQUESTED) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        this.status = SalesOrderStatus.CANCELLED;
+        this.cancelledBy = cancelledBy;
+        this.cancelledByName = cancelledByName;
+        this.cancelledAt = cancelledAt;
+        this.cancelReason = cancelReason;
     }
 
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다
@@ -128,7 +188,7 @@ public class SalesOrder {
         }
     }
 
-    // 품목에서 긴급도·총 수량·총 금액을 계산해 헤더에 저장 (품목은 작성 후 바뀌지 않는다)
+    // 품목에서 긴급도·총 수량·총 금액을 계산해 헤더에 저장 (작성·초안 수정 때 품목을 바꾼 뒤 다시 계산한다)
     // 총 수량은 int 범위를 넘을 수 있어 long으로 더한다
     private void summarizeLines() {
         this.priority = lines.stream().anyMatch(SalesOrderLine::isUrgent)
@@ -142,6 +202,34 @@ public class SalesOrder {
     private boolean hasSingleUnit() {
         return lines.stream().allMatch(line -> line.getUnitSnapshot() != null)
                 && lines.stream().map(SalesOrderLine::getUnitSnapshot).distinct().count() == 1;
+    }
+
+    // 지금 상태가 아니면 409
+    private void requireStatus(SalesOrderStatus expected) {
+        if (status != expected) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+    }
+
+    // 품목을 통째로 바꾸고 라인 번호를 1부터 다시 매긴 뒤, 긴급도·총 수량·총 금액을 다시 계산한다
+    // 같은 라인 번호는 기존 라인을 재사용해 내용만 덮어쓴다
+    // (지우고 같은 번호로 새로 넣으면 Hibernate가 INSERT를 DELETE보다 먼저 실행해 (sales_order_id, line_no) UNIQUE에 걸린다)
+    private void replaceLines(List<RequestLine> requestLines) {
+        // 먼저 모든 품목을 검사한다 (하나라도 잘못되면 기존 품목은 그대로 남는다)
+        requestLines.forEach(SalesOrderLine::validate);
+
+        for (int i = 0; i < requestLines.size(); i++) {
+            if (i < lines.size()) {
+                lines.get(i).overwrite(requestLines.get(i));
+            } else {
+                lines.add(SalesOrderLine.create(this, i + 1, requestLines.get(i)));
+            }
+        }
+        // 남는 기존 라인은 뒤에서부터 지운다 (orphanRemoval로 DELETE)
+        while (lines.size() > requestLines.size()) {
+            lines.remove(lines.size() - 1);
+        }
+        summarizeLines();
     }
 
     // 품목 규칙

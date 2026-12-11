@@ -2,9 +2,11 @@ package erp.sales.salesorder;
 
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -151,6 +153,156 @@ class SalesOrderTest {
                 .isInstanceOf(UnsupportedOperationException.class);
     }
 
+    @Test
+    @DisplayName("임시저장하면 DRAFT 상태이고 요청 시각은 저장 시각이다")
+    void draft() {
+        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 2)));
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.DRAFT);
+        assertThat(salesOrder.getRequestedAt()).isEqualTo(NOW);
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getLineNo).containsExactly(1);
+        assertThat(salesOrder.getTotalAmount()).isEqualByComparingTo("6400");
+    }
+
+    @Test
+    @DisplayName("초안 수정으로 품목을 바꾸면 라인 번호를 다시 매기고 합계를 다시 계산한다")
+    void revise_replaceLines() {
+        SalesOrder salesOrder = draft(List.of(
+                line("OIL-FLT-001", "오일필터", "EA", "3200", 10, SalesOrderPriority.URGENT),
+                line("BRK-PAD-FR-001", "브레이크 패드 (전륜)", "SET", "38500", 5, null)));
+
+        salesOrder.revise(TODAY.plusDays(10), "수정",
+                List.of(line("BAT-12V-60", "배터리 12V 60Ah", "95000", 2)), NOW);
+
+        assertThat(salesOrder.getRequestedDeliveryDate()).isEqualTo(TODAY.plusDays(10));
+        assertThat(salesOrder.getNote()).isEqualTo("수정");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getLineNo).containsExactly(1);
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getSku).containsExactly("BAT-12V-60");
+        assertThat(salesOrder.isUrgent()).isFalse();
+        assertThat(salesOrder.getTotalQuantity()).isEqualTo(2L);
+        assertThat(salesOrder.getTotalAmount()).isEqualByComparingTo("190000");
+    }
+
+    @Test
+    @DisplayName("초안 수정으로 품목을 늘리면 뒤에 라인 번호를 이어서 매긴다")
+    void revise_addLines() {
+        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        salesOrder.revise(TODAY.plusDays(7), null, List.of(
+                line("OIL-FLT-001", "오일필터", "3200", 3),
+                line("WSH-FLU-2L", "워셔액 2L", "4500", 2)), NOW);
+
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getLineNo).containsExactly(1, 2);
+        assertThat(salesOrder.getTotalQuantity()).isEqualTo(5L);
+        assertThat(salesOrder.getTotalAmount()).isEqualByComparingTo("18600");
+    }
+
+    @Test
+    @DisplayName("초안 수정에서 품목을 보내지 않으면 품목은 그대로다")
+    void revise_keepLines() {
+        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        salesOrder.revise(TODAY.plusDays(3), "비고만", null, NOW);
+
+        assertThat(salesOrder.getNote()).isEqualTo("비고만");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getSku).containsExactly("OIL-FLT-001");
+    }
+
+    @Test
+    @DisplayName("초안 수정에서 품목 하나가 잘못되면 기존 품목은 그대로 남는다")
+    void revise_invalidLineKeepsLines() {
+        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertError(() -> salesOrder.revise(TODAY.plusDays(7), null, List.of(
+                line("OIL-FLT-001", "오일필터", "3200", 5),
+                line("WSH-FLU-2L", "워셔액 2L", "4500", 0)), NOW), ErrorCode.INVALID_REQUEST);
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getQuantity).containsExactly(1);
+    }
+
+    @Test
+    @DisplayName("초안 수정의 도착 희망일도 오늘 ~ 60일 이후여야 한다")
+    void revise_deliveryDateOutOfRange() {
+        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertError(() -> salesOrder.revise(TODAY.minusDays(1), null, null, NOW), ErrorCode.INVALID_REQUEST);
+    }
+
+    @Test
+    @DisplayName("작성 중이 아닌 요청서는 초안 수정할 수 없다")
+    void revise_notDraft() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertError(() -> salesOrder.revise(TODAY.plusDays(7), null, null, NOW),
+                ErrorCode.SALES_ORDER_INVALID_STATUS);
+    }
+
+    @Test
+    @DisplayName("제출하면 REQUESTED가 되고 요청 시각이 제출 시각으로 바뀐다")
+    void submit() {
+        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        LocalDateTime submittedAt = NOW.plusDays(1);
+
+        salesOrder.submit(submittedAt);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(salesOrder.getRequestedAt()).isEqualTo(submittedAt);
+    }
+
+    @Test
+    @DisplayName("임시저장한 사이 도착 희망일이 지났으면 제출할 수 없다")
+    void submit_deliveryDatePassed() {
+        SalesOrder salesOrder = draft(TODAY.plusDays(1), List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertError(() -> salesOrder.submit(NOW.plusDays(2)), ErrorCode.INVALID_REQUEST);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.DRAFT);
+    }
+
+    @Test
+    @DisplayName("작성 중이 아닌 요청서는 제출할 수 없다")
+    void submit_notDraft() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertError(() -> salesOrder.submit(NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SalesOrderStatus.class, names = {"DRAFT", "REQUESTED"})
+    @DisplayName("승인 전 요청서를 취소하면 CANCELLED가 되고 취소 정보가 남는다")
+    void cancel(SalesOrderStatus status) {
+        List<RequestLine> lines = List.of(line("OIL-FLT-001", "오일필터", "3200", 1));
+        SalesOrder salesOrder = status == SalesOrderStatus.DRAFT ? draft(lines) : request(lines);
+        LocalDateTime cancelledAt = NOW.plusHours(1);
+
+        salesOrder.cancel("BR002", "김지점", cancelledAt, "중복 요청");
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.CANCELLED);
+        assertThat(salesOrder.getCancelledBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getCancelledByName()).isEqualTo("김지점");
+        assertThat(salesOrder.getCancelledAt()).isEqualTo(cancelledAt);
+        assertThat(salesOrder.getCancelReason()).isEqualTo("중복 요청");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  "})
+    @DisplayName("취소 사유가 비어 있으면 취소할 수 없다")
+    void cancel_blankReason(String reason) {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, reason), ErrorCode.INVALID_REQUEST);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("이미 취소한 요청서는 다시 취소할 수 없다")
+    void cancel_alreadyCancelled() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.cancel("BR001", "이상철", NOW, "중복 요청");
+
+        assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "다시 취소"),
+                ErrorCode.SALES_ORDER_INVALID_STATUS);
+    }
+
     private SalesOrder request(List<RequestLine> lines) {
         return request(TODAY.plusDays(7), lines);
     }
@@ -171,6 +323,22 @@ class SalesOrderTest {
 
     private void assertError(List<RequestLine> lines, ErrorCode errorCode) {
         assertThatThrownBy(() -> request(lines))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(errorCode);
+    }
+
+    private SalesOrder draft(List<RequestLine> lines) {
+        return draft(TODAY.plusDays(7), lines);
+    }
+
+    private SalesOrder draft(LocalDate requestedDeliveryDate, List<RequestLine> lines) {
+        return SalesOrder.draft("SO-2026-0001", "WH-BR-001", "급함", "BR001", "이상철", NOW,
+                requestedDeliveryDate, lines);
+    }
+
+    private void assertError(ThrowingCallable action, ErrorCode errorCode) {
+        assertThatThrownBy(action)
                 .isInstanceOf(BusinessException.class)
                 .extracting("errorCode")
                 .isEqualTo(errorCode);
