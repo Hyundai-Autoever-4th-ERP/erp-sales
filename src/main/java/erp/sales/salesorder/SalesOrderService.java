@@ -5,7 +5,9 @@ import erp.sales.client.item.ItemInfo;
 import erp.sales.common.auth.AuthUser;
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
-import erp.sales.common.response.PageResponse;
+import erp.sales.salesorder.dto.response.SalesOrderListResponse;
+import erp.sales.salesorder.dto.response.StatusCounts;
+import org.springframework.data.domain.Page;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
 import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
@@ -65,6 +67,7 @@ public class SalesOrderService {
 
     // 상태를 고르지 않았을 때 목록에 보이는 상태 (거절은 직접 골랐을 때만, 이슈 #6)
     // 새 상태가 생기면 기본 목록에 넣을지 여기서 정한다
+    // 작성 중(DRAFT)·취소(CANCELLED)도 직접 골랐을 때만 (이슈 #11)
     private static final List<SalesOrderStatus> DEFAULT_STATUSES = List.of(
             SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED,
             SalesOrderStatus.SHIPPED, SalesOrderStatus.RECEIVED);
@@ -98,10 +101,12 @@ public class SalesOrderService {
     }
 
     // 목록 조회 (SO-01 본사·SO-04 지점). 지점 사용자는 자기 지점만, 본사는 지점 코드로 거를 수 있다
-    public PageResponse<SalesOrderSummaryResponse> getSalesOrders(SalesOrderSearchCondition condition,
-                                                                  Pageable pageable, AuthUser user) {
+    public SalesOrderListResponse getSalesOrders(SalesOrderSearchCondition condition,
+                                                 Pageable pageable, AuthUser user) {
         String scope = branchScope(user);
         String branchCode = scope != null ? scope : blankToNull(condition.branchCode());
+        // 임시저장(DRAFT)은 지점 사용자에게만 보인다 (본사는 status=DRAFT로 골라도 나오지 않는다)
+        boolean includeDraft = scope != null;
 
         // 페이지 크기·정렬 검사
         if (!PAGE_SIZES.contains(pageable.getPageSize())) {
@@ -112,10 +117,16 @@ public class SalesOrderService {
 
         LocalDate today = today();
         RequestedPeriod period = resolvePeriod(condition.from(), condition.to(), today);
+        String pattern = toPattern(condition.keyword());
 
-        return PageResponse.from(salesOrderRepository.search(branchCode, toStatuses(condition.statuses()),
-                period.start(), period.end(), condition.delayed(), today,
-                toPattern(condition.keyword()), sortedPageable));
+        Page<SalesOrderSummaryResponse> page = salesOrderRepository.search(branchCode, includeDraft,
+                toStatuses(condition.statuses()), period.start(), period.end(), condition.delayed(), today,
+                pattern, sortedPageable);
+        // 상태 탭 건수는 같은 조건에서 상태만 빼고 센다
+        StatusCounts statusCounts = StatusCounts.from(salesOrderRepository.countByStatus(branchCode, includeDraft,
+                period.start(), period.end(), condition.delayed(), today, pattern));
+
+        return SalesOrderListResponse.of(page, statusCounts);
     }
 
     // 상세 조회 (SO-02). 지점 사용자가 다른 지점 요청서를 보면 없는 것과 같게 404

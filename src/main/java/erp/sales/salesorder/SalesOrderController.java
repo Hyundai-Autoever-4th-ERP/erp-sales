@@ -2,7 +2,6 @@ package erp.sales.salesorder;
 
 import erp.sales.common.auth.AuthUser;
 import erp.sales.common.response.ApiResult;
-import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.docs.SalesOrderApi;
 import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
@@ -10,7 +9,7 @@ import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
 import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
-import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
+import erp.sales.salesorder.dto.response.SalesOrderListResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
@@ -40,7 +39,7 @@ public class SalesOrderController implements SalesOrderApi {
 
     // 목록 조회 (SO-01 본사·SO-04 지점) → delayed를 생략하면 지연 필터를 쓰지 않는다
     @Override
-    public ApiResult<PageResponse<SalesOrderSummaryResponse>> getSalesOrders(
+    public ApiResult<SalesOrderListResponse> getSalesOrders(
             AuthUser user, List<SalesOrderStatus> status, String branchCode, LocalDate from, LocalDate to,
             Boolean delayed, String keyword, Pageable pageable) {
         SalesOrderSearchCondition condition = new SalesOrderSearchCondition(

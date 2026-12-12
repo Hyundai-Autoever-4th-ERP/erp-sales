@@ -18,11 +18,12 @@ import java.util.Optional;
 
 public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
 
-    // 목록 검색 조건 (목록과 전체 건수가 같이 쓴다)
+    // 상태를 뺀 목록 검색 조건 (목록·전체 건수·상태 탭 건수가 같이 쓴다)
+    // includeDraft가 false(본사)면 임시저장(DRAFT)은 어떤 조건으로도 나오지 않는다
     // 검색어 패턴의 \는 이스케이프 문자 (사용자가 입력한 %, _를 글자 그대로 찾는다)
-    String SEARCH_FILTER = """
+    String COMMON_FILTER = """
             where (:branchCode is null or so.branchCode = :branchCode)
-              and so.status in :statuses
+              and (:includeDraft = true or so.status <> erp.sales.salesorder.SalesOrderStatus.DRAFT)
               and so.requestedAt >= :from
               and so.requestedAt < :to
               and (:delayedOnly = false
@@ -37,6 +38,11 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                               where l.salesOrder = so
                                 and (lower(l.sku) like :pattern escape '\\'
                                      or lower(l.nameSnapshot) like :pattern escape '\\')))
+            """;
+
+    // 목록 검색 조건 (목록과 전체 건수가 같이 쓴다) = 공통 조건 + 상태
+    String SEARCH_FILTER = COMMON_FILTER + """
+              and so.status in :statuses
             """;
 
     // 상세 조회: 품목을 한 번의 쿼리로 같이 가져온다 (LAZY라 따로 조회하면 쿼리가 2번 나간다)
@@ -76,6 +82,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
             from SalesOrder so
             """ + SEARCH_FILTER)
     Page<SalesOrderSummaryResponse> search(@Param("branchCode") String branchCode,
+                                           @Param("includeDraft") boolean includeDraft,
                                            @Param("statuses") List<SalesOrderStatus> statuses,
                                            @Param("from") LocalDateTime from,
                                            @Param("to") LocalDateTime to,
@@ -84,11 +91,30 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                                            @Param("pattern") String pattern,
                                            Pageable pageable);
 
+    // 상태 탭 건수: 목록과 같은 조건에서 상태만 빼고 상태별로 센다 (어느 탭을 보든 탭 숫자가 같다)
+    @Query("""
+            select new erp.sales.salesorder.SalesOrderStatusCount(so.status, count(so))
+            from SalesOrder so
+            """ + COMMON_FILTER + """
+            group by so.status
+            """)
+    List<SalesOrderStatusCount> countByStatus(@Param("branchCode") String branchCode,
+                                              @Param("includeDraft") boolean includeDraft,
+                                              @Param("from") LocalDateTime from,
+                                              @Param("to") LocalDateTime to,
+                                              @Param("delayedOnly") boolean delayedOnly,
+                                              @Param("today") LocalDate today,
+                                              @Param("pattern") String pattern);
+
     // KPI 요약: 조건마다 해당하는 행만 세서, 한 번의 쿼리로 카드 숫자를 만든다
     // branchCode가 null이면 전체 지점, 요청일 기간은 목록과 같은 기준
+    // 전체(activeTotal)는 진행 중·도착 상태만 센다 (작성 중·거절·취소 제외)
     @Query("""
             select new erp.sales.salesorder.dto.response.SalesOrderKpiResponse(
-                count(case when so.status <> erp.sales.salesorder.SalesOrderStatus.REJECTED then 1 end),
+                count(case when so.status in (erp.sales.salesorder.SalesOrderStatus.REQUESTED,
+                                              erp.sales.salesorder.SalesOrderStatus.APPROVED,
+                                              erp.sales.salesorder.SalesOrderStatus.SHIPPED,
+                                              erp.sales.salesorder.SalesOrderStatus.RECEIVED) then 1 end),
                 count(case when so.status = erp.sales.salesorder.SalesOrderStatus.REQUESTED then 1 end),
                 count(case when so.status = erp.sales.salesorder.SalesOrderStatus.APPROVED then 1 end),
                 count(case when so.status = erp.sales.salesorder.SalesOrderStatus.SHIPPED then 1 end),

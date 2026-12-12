@@ -5,14 +5,13 @@ import erp.sales.common.auth.CurrentUser;
 import erp.sales.common.auth.RequireRoles;
 import erp.sales.common.auth.Role;
 import erp.sales.common.response.ApiResult;
-import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.SalesOrderStatus;
 import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
-import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
+import erp.sales.salesorder.dto.response.SalesOrderListResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.headers.Header;
@@ -130,7 +129,7 @@ public interface SalesOrderApi {
                     examples = @ExampleObject(value = INVALID_REQUEST)))
     @RequireRoles({Role.ADMIN, Role.HQ_MANAGER, Role.HQ_STAFF, Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @GetMapping
-    ApiResult<PageResponse<SalesOrderSummaryResponse>> getSalesOrders(
+    ApiResult<SalesOrderListResponse> getSalesOrders(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
             @Parameter(description = "상태 (여러 개 가능, 생략: 거절을 뺀 전체)")
             @RequestParam(name = "status", required = false) List<SalesOrderStatus> status,
