@@ -94,7 +94,8 @@ public class SalesOrder {
 
     private String rejectReason;
 
-    // 버전 (낙관적 락): 승인·거절·출고가 동시에 들어와도 하나만 성공한다
+    // 비관적 락(행 잠금)으로 동시 요청을 제약
+    // 낙관적 락(버전)으로 오래된 화면에서 제출(갱신 손실)을 막음
     @Version
     private Long version;
 

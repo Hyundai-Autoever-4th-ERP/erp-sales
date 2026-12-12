@@ -6,10 +6,7 @@ import erp.sales.common.auth.RequireRoles;
 import erp.sales.common.auth.Role;
 import erp.sales.common.response.ApiResult;
 import erp.sales.salesorder.SalesOrderStatus;
-import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
-import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
-import erp.sales.salesorder.dto.request.SalesOrderSubmitRequest;
-import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
+import erp.sales.salesorder.dto.request.*;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderListResponse;
@@ -405,6 +402,23 @@ public interface SalesOrderApi {
                             schema = @Schema(implementation = SalesOrderCancelRequest.class),
                             examples = @ExampleObject(value = CANCEL_REQUEST)))
             @Valid @RequestBody SalesOrderCancelRequest request);
+
+    @Operation(summary = "요청서 승인")
+    @RequireRoles({Role.HQ_MANAGER})
+    @PostMapping("/{soNumber}/approve")
+    ApiResult<SalesOrderDetailResponse> approveSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber);
+
+    @Operation(summary = "요청서 반려")
+    @RequireRoles({Role.HQ_MANAGER})
+    @PostMapping("/{soNumber}/reject")
+    ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderRejectRequest request);
 
     // 요청 예시
     String CREATE_REQUEST = """
