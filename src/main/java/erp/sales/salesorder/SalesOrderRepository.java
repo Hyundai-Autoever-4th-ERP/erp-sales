@@ -49,9 +49,9 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     @EntityGraph(attributePaths = "lines")
     Optional<SalesOrder> findDetailBySoNumber(String soNumber);
 
-    // 수정·제출·취소용 조회: 읽는 순간 요청서 버전을 올려 두어, 같은 요청서를 동시에 바꾸면 늦게 커밋한 쪽이 409
-    // (품목만 바뀌고 헤더 값이 그대로여도 충돌을 감지하려고 버전을 강제로 올린다)
-    @Lock(LockModeType.OPTIMISTIC_FORCE_INCREMENT)
+    // 수정·제출·취소용 조회: 행을 잠가(SELECT ... FOR UPDATE) 같은 요청서를 동시에 바꾸는 요청은 앞 요청이 끝날 때까지 기다린다
+    // 화면을 열 때 받은 버전과의 비교·버전 올리기는 서비스가 한다
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<SalesOrder> findForUpdateBySoNumber(String soNumber);
 
     // 해당 연도 요청 번호 순번 중 가장 큰 값 (예: SO-2026-0007 → 7, 없으면 빈 값)

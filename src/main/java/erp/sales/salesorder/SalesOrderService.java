@@ -15,6 +15,8 @@ import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -84,6 +86,8 @@ public class SalesOrderService {
     private final ItemClient itemClient;
     // 현재 시각 (테스트에서 날짜를 고정할 수 있게 주입받는다)
     private final Clock clock;
+    // 요청서 버전을 바로 올리는 잠금에 쓴다 (수정·제출·취소 응답에 새 버전을 담기 위해)
+    private final EntityManager entityManager;
 
     // 요청서 작성: 바로 REQUESTED로 저장하고, 품목의 부품명·단가는 지금 Item 값을 복사한다
     // 요청 지점·요청자는 컨트롤러가 로그인 토큰에서 꺼내 넘겨준다
@@ -167,7 +171,7 @@ public class SalesOrderService {
             validateUniqueSkus(request.lines());
         }
 
-        SalesOrder salesOrder = findForUpdate(soNumber, user);
+        SalesOrder salesOrder = findForUpdate(soNumber, request.version(), user);
 
         // Item을 부르기 전에 상태부터 확인한다 (제출된 요청서에 없는 SKU를 보내도 404가 아니라 409가 나오게)
         if (salesOrder.getStatus() != SalesOrderStatus.DRAFT) {
@@ -180,22 +184,26 @@ public class SalesOrderService {
                 toNote(request.note(), salesOrder.getNote()),
                 requestLines,
                 now);
+        // 바뀐 내용과 버전을 바로 DB에 반영해서 응답에 새 버전을 담는다
+        salesOrderRepository.flush();
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
     // 제출: DRAFT → REQUESTED (요청 시각은 제출 시각)
     @Transactional
-    public SalesOrderDetailResponse submitSalesOrder(String soNumber, AuthUser user) {
-        SalesOrder salesOrder = findForUpdate(soNumber, user);
+    public SalesOrderDetailResponse submitSalesOrder(String soNumber, Long version, AuthUser user) {
+        SalesOrder salesOrder = findForUpdate(soNumber, version, user);
         salesOrder.submit(LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+        salesOrderRepository.flush();
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
     // 취소: DRAFT·REQUESTED → CANCELLED (취소자는 로그인 사용자, 취소 시각은 지금, 사유는 요청에서)
     @Transactional
-    public SalesOrderDetailResponse cancelSalesOrder(String soNumber, String reason, AuthUser user) {
-        SalesOrder salesOrder = findForUpdate(soNumber, user);
+    public SalesOrderDetailResponse cancelSalesOrder(String soNumber, Long version, String reason, AuthUser user) {
+        SalesOrder salesOrder = findForUpdate(soNumber, version, user);
         salesOrder.cancel(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), reason);
+        salesOrderRepository.flush();
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
@@ -233,11 +241,18 @@ public class SalesOrderService {
     }
 
     // 수정·제출·취소할 요청서 (지점 사용자는 자기 지점 요청서만, 다른 지점이면 없는 것과 같게 404)
-    private SalesOrder findForUpdate(String soNumber, AuthUser user) {
+    // 행을 잠근 뒤 화면을 열 때 받은 버전과 비교하고, 다르면 그 사이 다른 사람이 바꾼 것이므로 409
+    // 같으면 버전을 바로 올려 둔다 (품목만 바뀌고 헤더 값이 그대로여도 다음 비교에서 바뀐 것을 알 수 있게)
+    private SalesOrder findForUpdate(String soNumber, Long version, AuthUser user) {
         String scope = branchScope(user);
-        return salesOrderRepository.findForUpdateBySoNumber(soNumber)
+        SalesOrder salesOrder = salesOrderRepository.findForUpdateBySoNumber(soNumber)
                 .filter(order -> scope == null || scope.equals(order.getBranchCode()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
+        if (!salesOrder.getVersion().equals(version)) {
+            throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+        }
+        entityManager.lock(salesOrder, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        return salesOrder;
     }
 
     // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)

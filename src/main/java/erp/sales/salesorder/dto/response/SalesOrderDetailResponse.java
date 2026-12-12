@@ -41,6 +41,8 @@ public record SalesOrderDetailResponse(
         LocalDateTime cancelledAt,
         @Schema(description = "취소 사유 (취소 전에는 null)", example = "중복 요청으로 취소", nullable = true)
         String cancelReason,
+        @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
+        Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
         List<SalesOrderLineResponse> lines
 ) {
@@ -62,6 +64,7 @@ public record SalesOrderDetailResponse(
                 salesOrder.getCancelledByName(),
                 salesOrder.getCancelledAt(),
                 salesOrder.getCancelReason(),
+                salesOrder.getVersion(),
                 salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
     }
 }

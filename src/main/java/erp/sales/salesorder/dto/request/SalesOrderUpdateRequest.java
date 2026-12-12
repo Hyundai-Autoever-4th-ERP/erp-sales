@@ -10,6 +10,9 @@ import java.util.List;
 
 // 초안 수정 요청 (화면 SO-05). 보낸 필드만 바뀌고, 보내지 않은(null) 필드는 그대로
 public record SalesOrderUpdateRequest(
+        @Schema(description = "화면을 열 때 받은 요청서 버전 (상세 응답의 version, 서버 버전과 다르면 409)", example = "0")
+        @NotNull
+        Long version,
         @Schema(description = "도착 희망일 (오늘 ~ 60일 이후, 보내지 않으면 그대로)", example = "2026-12-18", nullable = true)
         LocalDate requestedDeliveryDate,
         @Schema(description = "비고 (500자 이하, 빈 문자열이면 삭제, 보내지 않으면 그대로)", example = "수량 조정", nullable = true)

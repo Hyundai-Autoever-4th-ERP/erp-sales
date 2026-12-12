@@ -17,6 +17,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
@@ -80,6 +81,7 @@ class SalesOrderDraftIntegrationTest {
                 .andExpect(jsonPath("$.data.requestedAt").value(NOW.toString()))
                 .andExpect(jsonPath("$.data.urgent").value(true))
                 .andExpect(jsonPath("$.data.totalAmount").value(109000.0))
+                .andExpect(jsonPath("$.data.version").isNumber())
                 .andExpect(jsonPath("$.data.lines.length()").value(2))
                 .andExpect(jsonPath("$.data.cancelledBy").doesNotExist());
     }
@@ -107,7 +109,8 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"lines": [{"sku": "BRK-PAD-FR-001", "quantity": 3}, {"sku": "BAT-12V-60", "quantity": 1}]}"""))
+                                {"version": %d, "lines": [{"sku": "BRK-PAD-FR-001", "quantity": 3}, {"sku": "BAT-12V-60", "quantity": 1}]}"""
+                                .formatted(version(soNumber))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DRAFT"))
                 .andExpect(jsonPath("$.data.urgent").value(false))
@@ -137,7 +140,7 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"lines": [{"sku": "AIR-FLT-002", "quantity": 4}]}"""))
+                                {"version": %d, "lines": [{"sku": "AIR-FLT-002", "quantity": 4}]}""".formatted(version(soNumber))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.lines.length()").value(1))
                 .andExpect(jsonPath("$.data.totalQuantity").value(4));
@@ -154,7 +157,8 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"requestedDeliveryDate": "%s", "note": ""}""".formatted(TODAY.plusDays(10))))
+                                {"version": %d, "requestedDeliveryDate": "%s", "note": ""}"""
+                                .formatted(version(soNumber), TODAY.plusDays(10))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.requestedDeliveryDate").value(TODAY.plusDays(10).toString()))
                 .andExpect(jsonPath("$.data.note").doesNotExist())
@@ -172,29 +176,83 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"note": "비고만 수정"}"""))
+                                {"version": %d, "note": "비고만 수정"}""".formatted(version(soNumber))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.note").value("비고만 수정"))
                 .andExpect(jsonPath("$.data.requestedDeliveryDate").value(TODAY.minusDays(1).toString()));
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/submit"))
+        submit(soNumber, version(soNumber))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
     }
 
+    @Test
+    @DisplayName("응답의 새 버전으로 이어서 수정할 수 있다")
+    void update_chainWithResponseVersion() throws Exception {
+        String soNumber = createDraft(oneLine("OIL-FLT-001"));
+
+        String first = mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "note": "첫 번째 저장"}""".formatted(version(soNumber))))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        long firstVersion = readVersion(first);
+
+        mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "lines": [{"sku": "OIL-FLT-001", "quantity": 1, "priority": "URGENT"}]}"""
+                                .formatted(firstVersion)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.urgent").value(true));
+
+        assertThat(firstVersion).isNotEqualTo(version(soNumber));
+    }
+
+    @Test
+    @DisplayName("다른 직원이 먼저 저장한 뒤 이전 화면의 버전으로 저장하면 409이고, 먼저 저장한 품목은 그대로 남는다")
+    void update_staleVersion() throws Exception {
+        String soNumber = createDraft(oneLine("OIL-FLT-001"));
+        long openedVersion = version(soNumber);
+
+        mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "lines": [{"sku": "OIL-FLT-001", "quantity": 1}, {"sku": "BAT-12V-60", "quantity": 2}]}"""
+                                .formatted(openedVersion)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "lines": [{"sku": "OIL-FLT-001", "quantity": 5}]}""".formatted(openedVersion)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+
+        mockMvc.perform(get(URL + "/" + soNumber))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lines.length()").value(2))
+                .andExpect(jsonPath("$.data.lines[0].quantity").value(1))
+                .andExpect(jsonPath("$.data.lines[1].sku").value("BAT-12V-60"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
-            "{}",
             """
-            {"lines": []}""",
+            {"note": "버전 없음"}""",
             """
-            {"requestedDeliveryDate": "2026-12-08"}""",
+            {"version": 0}""",
             """
-            {"requestedDeliveryDate": "2027-02-08"}""",
+            {"version": 0, "lines": []}""",
             """
-            {"lines": [{"sku": "OIL-FLT-001", "quantity": 1}, {"sku": "OIL-FLT-001", "quantity": 2}]}""",
+            {"version": 0, "requestedDeliveryDate": "2026-12-08"}""",
             """
-            {"lines": [{"sku": "OIL-FLT-001", "quantity": 0}]}"""
+            {"version": 0, "requestedDeliveryDate": "2027-02-08"}""",
+            """
+            {"version": 0, "lines": [{"sku": "OIL-FLT-001", "quantity": 1}, {"sku": "OIL-FLT-001", "quantity": 2}]}""",
+            """
+            {"version": 0, "lines": [{"sku": "OIL-FLT-001", "quantity": 0}]}"""
     })
     @DisplayName("잘못된 초안 수정 요청이면 400을 반환한다")
     void update_invalidRequest(String content) throws Exception {
@@ -213,7 +271,7 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"lines": [{"sku": "NO-SUCH-SKU", "quantity": 1}]}"""))
+                                {"version": %d, "lines": [{"sku": "NO-SUCH-SKU", "quantity": 1}]}""".formatted(version(soNumber))))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
     }
@@ -227,7 +285,7 @@ class SalesOrderDraftIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, branch("WH-BR-002"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"note": "남의 요청서"}"""))
+                                {"version": 0, "note": "남의 요청서"}"""))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_NOT_FOUND"));
     }
@@ -240,7 +298,7 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"lines": [{"sku": "NO-SUCH-SKU", "quantity": 1}]}"""))
+                                {"version": %d, "lines": [{"sku": "NO-SUCH-SKU", "quantity": 1}]}""".formatted(version(soNumber))))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("ITEM_NOT_FOUND"));
     }
@@ -253,7 +311,7 @@ class SalesOrderDraftIntegrationTest {
         mockMvc.perform(patch(URL + "/" + soNumber)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"lines": [{"sku": "WPR-BLD-22", "quantity": 1}]}"""))
+                                {"version": %d, "lines": [{"sku": "WPR-BLD-22", "quantity": 1}]}""".formatted(version(soNumber))))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("ITEM_INACTIVE"));
     }
@@ -267,7 +325,7 @@ class SalesOrderDraftIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_MANAGER"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"note": "본사 수정"}"""))
+                                {"version": 0, "note": "본사 수정"}"""))
                 .andExpect(status().isForbidden());
     }
 
@@ -276,21 +334,51 @@ class SalesOrderDraftIntegrationTest {
     void submit() throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/submit"))
+        submit(soNumber, version(soNumber))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("REQUESTED"))
                 .andExpect(jsonPath("$.data.requestedAt").value(NOW.toString()));
     }
 
     @Test
-    @DisplayName("이미 제출한 요청서를 다시 제출하면 409를 반환한다")
+    @DisplayName("이미 제출한 요청서를 최신 버전으로 다시 제출하면 409 상태 오류를 반환한다")
     void submit_twice() throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
-        mockMvc.perform(post(URL + "/" + soNumber + "/submit")).andExpect(status().isOk());
+        String response = submit(soNumber, version(soNumber))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/submit"))
+        submit(soNumber, readVersion(response))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
+    }
+
+    @Test
+    @DisplayName("화면을 연 뒤 다른 직원이 초안을 바꿨으면 이전 버전으로 제출할 수 없어 409를 반환한다")
+    void submit_staleVersion() throws Exception {
+        String soNumber = createDraft(oneLine("OIL-FLT-001"));
+        long openedVersion = version(soNumber);
+        mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "lines": [{"sku": "OIL-FLT-001", "quantity": 100}]}""".formatted(openedVersion)))
+                .andExpect(status().isOk());
+
+        submit(soNumber, openedVersion)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+        mockMvc.perform(get(URL + "/" + soNumber))
+                .andExpect(jsonPath("$.data.status").value("DRAFT"));
+    }
+
+    @Test
+    @DisplayName("버전 없이 제출하면 400을 반환한다")
+    void submit_missingVersion() throws Exception {
+        String soNumber = createDraft(oneLine("OIL-FLT-001"));
+
+        mockMvc.perform(post(URL + "/" + soNumber + "/submit").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
     }
 
     @Test
@@ -298,14 +386,18 @@ class SalesOrderDraftIntegrationTest {
     void submit_otherBranch() throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/submit").header(HttpHeaders.AUTHORIZATION, branch("WH-BR-002")))
+        mockMvc.perform(post(URL + "/" + soNumber + "/submit")
+                        .header(HttpHeaders.AUTHORIZATION, branch("WH-BR-002"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
                 .andExpect(status().isNotFound());
     }
 
     @Test
     @DisplayName("없는 요청서를 제출하면 404를 반환한다")
     void submit_notFound() throws Exception {
-        mockMvc.perform(post(URL + "/SO-2026-9999/submit"))
+        submit("SO-2026-9999", 0)
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_NOT_FOUND"));
     }
@@ -315,10 +407,7 @@ class SalesOrderDraftIntegrationTest {
     void cancel_draft() throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"reason": "중복 요청"}"""))
+        cancel(soNumber, version(soNumber), "중복 요청")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.data.cancelledBy").value("BR001"))
@@ -332,24 +421,24 @@ class SalesOrderDraftIntegrationTest {
     void cancel_requested() throws Exception {
         String soNumber = createRequested(oneLine("OIL-FLT-001"));
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"reason": "재고 확보"}"""))
+        cancel(soNumber, version(soNumber), "재고 확보")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CANCELLED"));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "{}",
             """
-            {"reason": ""}""",
+            {"version": 0}""",
             """
-            {"reason": "   "}"""
+            {"version": 0, "reason": ""}""",
+            """
+            {"version": 0, "reason": "   "}""",
+            """
+            {"reason": "버전 없음"}"""
     })
-    @DisplayName("취소 사유가 없거나 비어 있으면 400을 반환한다")
-    void cancel_blankReason(String content) throws Exception {
+    @DisplayName("취소 사유나 버전이 없거나 사유가 비어 있으면 400을 반환한다")
+    void cancel_invalidRequest(String content) throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
 
         mockMvc.perform(post(URL + "/" + soNumber + "/cancel").contentType(MediaType.APPLICATION_JSON).content(content))
@@ -362,25 +451,39 @@ class SalesOrderDraftIntegrationTest {
     void cancel_tooLongReason() throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"reason": "%s"}""".formatted("가".repeat(201))))
+        cancel(soNumber, version(soNumber), "가".repeat(201))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    @DisplayName("이미 취소한 요청서를 다시 취소하면 409를 반환한다")
+    @DisplayName("이미 취소한 요청서를 최신 버전으로 다시 취소하면 409 상태 오류를 반환한다")
     void cancel_twice() throws Exception {
         String soNumber = createDraft(oneLine("OIL-FLT-001"));
-        String content = """
-                {"reason": "중복 요청"}""";
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel").contentType(MediaType.APPLICATION_JSON).content(content))
-                .andExpect(status().isOk());
+        String response = cancel(soNumber, version(soNumber), "중복 요청")
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
 
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel").contentType(MediaType.APPLICATION_JSON).content(content))
+        cancel(soNumber, readVersion(response), "다시 취소")
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
+    }
+
+    @Test
+    @DisplayName("화면을 연 뒤 다른 직원이 초안을 바꿨으면 이전 버전으로 취소할 수 없어 409를 반환한다")
+    void cancel_staleVersion() throws Exception {
+        String soNumber = createDraft(oneLine("OIL-FLT-001"));
+        long openedVersion = version(soNumber);
+        mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "note": "곧 제출"}""".formatted(openedVersion)))
+                .andExpect(status().isOk());
+
+        cancel(soNumber, openedVersion, "필요 없음")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+        mockMvc.perform(get(URL + "/" + soNumber))
+                .andExpect(jsonPath("$.data.status").value("DRAFT"));
     }
 
     @Test
@@ -392,7 +495,7 @@ class SalesOrderDraftIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_MANAGER"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"reason": "본사 취소"}"""))
+                                {"version": 0, "reason": "본사 취소"}"""))
                 .andExpect(status().isForbidden());
     }
 
@@ -405,7 +508,8 @@ class SalesOrderDraftIntegrationTest {
                 .andExpect(status().isNotFound());
         mockMvc.perform(get(URL + "/" + soNumber))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("DRAFT"));
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
+                .andExpect(jsonPath("$.data.version").isNumber());
     }
 
     private String createDraft(String lines) throws Exception {
@@ -421,6 +525,33 @@ class SalesOrderDraftIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(response, "$.data.soNumber");
+    }
+
+    private long version(String soNumber) throws Exception {
+        String response = mockMvc.perform(get(URL + "/" + soNumber))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return readVersion(response);
+    }
+
+    private static long readVersion(String response) {
+        Number version = JsonPath.read(response, "$.data.version");
+        return version.longValue();
+    }
+
+    private ResultActions submit(String soNumber, long version) throws Exception {
+        return mockMvc.perform(post(URL + "/" + soNumber + "/submit")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"version": %d}""".formatted(version)));
+    }
+
+    private ResultActions cancel(String soNumber, long version, String reason)
+            throws Exception {
+        return mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"version": %d, "reason": "%s"}""".formatted(version, reason)));
     }
 
     private List<Map<String, Object>> savedLines(String soNumber) {

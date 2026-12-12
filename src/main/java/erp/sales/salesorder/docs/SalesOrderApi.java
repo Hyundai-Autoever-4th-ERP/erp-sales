@@ -8,6 +8,7 @@ import erp.sales.common.response.ApiResult;
 import erp.sales.salesorder.SalesOrderStatus;
 import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
+import erp.sales.salesorder.dto.request.SalesOrderSubmitRequest;
 import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
@@ -199,6 +200,7 @@ public interface SalesOrderApi {
             - 품목의 부품명·단위·단가는 **작성 시점** 값입니다. 이후 부품 정보가 바뀌어도 그대로입니다.
             - 작성 중(`DRAFT`) 요청서는 같은 지점 사용자만 볼 수 있습니다. 본사·관리자가 조회하면 `404`입니다.
             - 취소 정보(`cancelledBy`, `cancelledByName`, `cancelledAt`, `cancelReason`)는 취소 전에는 `null`입니다.
+            - `version`은 초안 수정·제출·취소를 요청할 때 그대로 보냅니다. 그 사이 다른 직원이 먼저 바꿨으면 409입니다.
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
@@ -269,6 +271,8 @@ public interface SalesOrderApi {
             - `DRAFT` 상태만 수정할 수 있습니다. 제출한 뒤에는 취소하고 다시 작성합니다.
             - **보낸 필드만 바뀝니다.** 보내지 않은 필드는 그대로입니다. 바꿀 값이 하나도 없으면 400입니다.
             - 저장된 도착 희망일이 이미 지났어도 날짜를 보내지 않으면 수정할 수 있습니다. 제출할 때는 희망일을 다시 검사합니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 그대로 보냅니다. 화면을 연 뒤 다른 직원이 먼저 저장해 버전이 바뀌었으면 `409 CONCURRENT_MODIFICATION`입니다.
+              이때 입력은 그대로 두고 상세를 다시 불러와 최신 내용과 새 `version`으로 다시 저장합니다. 성공하면 응답의 새 `version`으로 바꿔 둡니다.
             - `note`에 빈 문자열(`""`)을 보내면 비고를 지웁니다.
             - `lines`를 보내면 품목 전체를 교체하고, 라인 번호를 1부터 다시 매기고, 긴급 여부·총 수량·총 금액을 다시 계산합니다.
             - 이미 있던 SKU는 **처음 저장한 부품명·단위·단가**를 그대로 쓰고, 새로 넣은 SKU만 부품 정보에서 지금 값을 가져옵니다.
@@ -279,7 +283,8 @@ public interface SalesOrderApi {
                     examples = @ExampleObject(value = DRAFT_RESPONSE)))
     @ApiResponse(responseCode = "400", description = """
             요청 값 오류
-            - 바꿀 값이 하나도 없음 (`{}`)
+            - `version` 누락
+            - 버전 말고 바꿀 값이 하나도 없음 (`{"version": 0}`)
             - 보낸 도착 희망일이 오늘 이전이거나 60일 초과 (날짜를 보내지 않으면 저장된 날짜는 검사하지 않음)
             - 품목 0개 또는 100개 초과, 수량 1 미만, 같은 SKU가 두 줄
             - 비고 500자 초과, JSON 형식 오류
@@ -294,7 +299,7 @@ public interface SalesOrderApi {
                             @ExampleObject(name = "요청서 없음", value = SALES_ORDER_NOT_FOUND),
                             @ExampleObject(name = "부품 없음", value = ITEM_NOT_FOUND)
                     }))
-    @ApiResponse(responseCode = "409", description = "작성 중이 아닌 요청서, 거래 중단된 부품, 또는 다른 사용자가 먼저 수정함",
+    @ApiResponse(responseCode = "409", description = "작성 중이 아닌 요청서, 거래 중단된 부품, 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
@@ -327,12 +332,12 @@ public interface SalesOrderApi {
             - `DRAFT` 상태만 제출할 수 있습니다.
             - 요청 시각(`requestedAt`)은 제출 시각(한국 시간)으로 바뀝니다. 요청자는 처음 저장한 사람 그대로입니다.
             - 임시저장해 둔 사이 도착 희망일이 오늘 이전이 되었으면 제출할 수 없습니다(400). 초안 수정으로 날짜를 바꾼 뒤 제출합니다.
-            - 요청 본문은 없습니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 내용을 바꿨으면 `409 CONCURRENT_MODIFICATION`이고, 보지 못한 내용이 제출되지 않습니다.
             """)
     @ApiResponse(responseCode = "200", description = "제출 성공 (제출된 요청서 상세 반환)", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = CREATE_RESPONSE)))
-    @ApiResponse(responseCode = "400", description = "도착 희망일이 오늘 이전",
+    @ApiResponse(responseCode = "400", description = "도착 희망일이 오늘 이전, `version` 누락",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVALID_REQUEST)))
@@ -340,7 +345,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "작성 중이 아닌 요청서, 또는 다른 사용자가 먼저 수정함",
+    @ApiResponse(responseCode = "409", description = "작성 중이 아닌 요청서, 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
@@ -352,7 +357,12 @@ public interface SalesOrderApi {
     ApiResult<SalesOrderDetailResponse> submitSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
-            @PathVariable("soNumber") String soNumber);
+            @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderSubmitRequest.class),
+                            examples = @ExampleObject(value = SUBMIT_REQUEST)))
+            @Valid @RequestBody SalesOrderSubmitRequest request);
 
     @Operation(summary = "지점 발주 요청서 취소", description = """
             승인 전 요청서를 지점이 취소합니다. 상태가 `CANCELLED`(취소)가 됩니다.
@@ -364,11 +374,12 @@ public interface SalesOrderApi {
             - 취소 사유는 필수입니다. (공백 불가, 200자 이하)
             - 취소자는 로그인 사용자, 취소 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
             - 승인 전이므로 재고에는 영향이 없습니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 초안을 바꿨으면 `409 CONCURRENT_MODIFICATION`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "취소 성공 (취소된 요청서 상세 반환)", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = CANCEL_RESPONSE)))
-    @ApiResponse(responseCode = "400", description = "취소 사유가 없거나 비어 있음, 200자 초과",
+    @ApiResponse(responseCode = "400", description = "취소 사유가 없거나 비어 있음, 200자 초과, `version` 누락",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVALID_REQUEST)))
@@ -376,7 +387,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·거절 이후), 또는 다른 사용자가 먼저 수정함",
+    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·거절 이후), 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
@@ -408,6 +419,7 @@ public interface SalesOrderApi {
 
     String UPDATE_REQUEST = """
             {
+              "version": 0,
               "requestedDeliveryDate": "2026-12-18",
               "note": "수량 조정",
               "lines": [
@@ -416,8 +428,14 @@ public interface SalesOrderApi {
               ]
             }""";
 
+    String SUBMIT_REQUEST = """
+            {
+              "version": 2
+            }""";
+
     String CANCEL_REQUEST = """
             {
+              "version": 0,
               "reason": "중복 요청으로 취소"
             }""";
 
@@ -441,6 +459,7 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -468,6 +487,7 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -495,6 +515,7 @@ public interface SalesOrderApi {
                 "cancelledByName": "이상철",
                 "cancelledAt": "2026-12-09T14:00:00",
                 "cancelReason": "중복 요청으로 취소",
+                "version": 2,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
