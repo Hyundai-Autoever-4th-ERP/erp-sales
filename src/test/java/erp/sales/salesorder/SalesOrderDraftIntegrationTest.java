@@ -161,6 +161,27 @@ class SalesOrderDraftIntegrationTest {
                 .andExpect(jsonPath("$.data.lines.length()").value(1));
     }
 
+    @Test
+    @DisplayName("도착 희망일이 지난 초안도 비고만 수정하면 200이고, 그대로 제출하면 400을 반환한다")
+    void update_noteOnlyWhenDeliveryDatePassed() throws Exception {
+        String soNumber = createDraft(oneLine("OIL-FLT-001"));
+        jdbcTemplate.update("update sales_orders set requested_delivery_date = ? where so_number = ?",
+                TODAY.minusDays(1), soNumber);
+        entityManager.clear();
+
+        mockMvc.perform(patch(URL + "/" + soNumber)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"note": "비고만 수정"}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.note").value("비고만 수정"))
+                .andExpect(jsonPath("$.data.requestedDeliveryDate").value(TODAY.minusDays(1).toString()));
+
+        mockMvc.perform(post(URL + "/" + soNumber + "/submit"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",

@@ -176,7 +176,7 @@ public class SalesOrderService {
 
         List<RequestLine> requestLines = request.lines() == null ? null : toRevisedLines(salesOrder, request.lines());
         salesOrder.revise(
-                request.requestedDeliveryDate() != null ? request.requestedDeliveryDate() : salesOrder.getRequestedDeliveryDate(),
+                request.requestedDeliveryDate(),
                 toNote(request.note(), salesOrder.getNote()),
                 requestLines,
                 now);

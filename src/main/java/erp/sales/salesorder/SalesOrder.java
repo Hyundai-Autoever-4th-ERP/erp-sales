@@ -130,16 +130,21 @@ public class SalesOrder {
     }
 
     // 초안 수정: 작성 중(DRAFT)인 요청서만 고칠 수 있다
-    // 헤더는 받은 값으로 바꾸고, 품목은 보냈을 때(null이 아닐 때)만 통째로 바꾼다
+    // 비고는 받은 값으로 바꾸고, 도착 희망일·품목은 보냈을 때(null이 아닐 때)만 바꾼다
     public void revise(LocalDate requestedDeliveryDate, String note, List<RequestLine> requestLines,
                        LocalDateTime now) {
         requireStatus(SalesOrderStatus.DRAFT);
-        validateDeliveryDate(now, requestedDeliveryDate);
+        // 도착 희망일은 보냈을 때만 검사하고 바꾼다 (저장된 희망일이 지났는지는 제출할 때 검사)
+        if (requestedDeliveryDate != null) {
+            validateDeliveryDate(now, requestedDeliveryDate);
+        }
         if (requestLines != null) {
             validateLines(requestLines);
             replaceLines(requestLines);
         }
-        this.requestedDeliveryDate = requestedDeliveryDate;
+        if (requestedDeliveryDate != null) {
+            this.requestedDeliveryDate = requestedDeliveryDate;
+        }
         this.note = note;
     }
 

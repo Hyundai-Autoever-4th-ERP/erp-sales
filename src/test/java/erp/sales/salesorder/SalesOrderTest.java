@@ -237,6 +237,20 @@ class SalesOrderTest {
     }
 
     @Test
+    @DisplayName("도착 희망일이 지난 초안도 비고만 수정할 수 있고, 그대로 제출하면 400이다")
+    void revise_noteOnlyWhenDeliveryDatePassed() {
+        SalesOrder salesOrder = draft(TODAY.plusDays(1), List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        LocalDateTime later = NOW.plusDays(3);
+
+        salesOrder.revise(null, "비고만 수정", null, later);
+
+        assertThat(salesOrder.getNote()).isEqualTo("비고만 수정");
+        assertThat(salesOrder.getRequestedDeliveryDate()).isEqualTo(TODAY.plusDays(1));
+        assertError(() -> salesOrder.submit(later), ErrorCode.INVALID_REQUEST);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.DRAFT);
+    }
+
+    @Test
     @DisplayName("제출하면 REQUESTED가 되고 요청 시각이 제출 시각으로 바뀐다")
     void submit() {
         SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
