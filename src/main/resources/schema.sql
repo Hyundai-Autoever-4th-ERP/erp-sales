@@ -76,6 +76,17 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(100)
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(200);
 
+-- 본사 승인 정보 (승인 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP;
+
+-- 본사 반려 정보 (반려 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMP;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS reject_reason VARCHAR(200);
+
 -- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)
 CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);

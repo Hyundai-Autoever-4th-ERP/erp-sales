@@ -41,6 +41,20 @@ public record SalesOrderDetailResponse(
         LocalDateTime cancelledAt,
         @Schema(description = "취소 사유 (취소 전에는 null)", example = "중복 요청으로 취소", nullable = true)
         String cancelReason,
+        @Schema(description = "승인자 사번 (승인 전에는 null)", example = "HQ002", nullable = true)
+        String approvedBy,
+        @Schema(description = "승인자 이름 (승인 시점 이름, 승인 전에는 null)", example = "박철수", nullable = true)
+        String approvedByName,
+        @Schema(description = "승인 시각 (승인 전에는 null)", example = "2026-12-11T15:00:00", nullable = true)
+        LocalDateTime approvedAt,
+        @Schema(description = "반려자 사번 (반려 전에는 null)", example = "HQ002", nullable = true)
+        String rejectedBy,
+        @Schema(description = "반려자 이름 (반려 시점 이름, 반려 전에는 null)", example = "박철수", nullable = true)
+        String rejectedByName,
+        @Schema(description = "반려 시각 (반려 전에는 null)", example = "2026-12-11T15:00:00", nullable = true)
+        LocalDateTime rejectedAt,
+        @Schema(description = "반려 사유 (반려 전에는 null)", example = "본사 재고 부족으로 다음 주에 다시 요청해 주세요", nullable = true)
+        String rejectReason,
         @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
         Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
@@ -64,6 +78,13 @@ public record SalesOrderDetailResponse(
                 salesOrder.getCancelledByName(),
                 salesOrder.getCancelledAt(),
                 salesOrder.getCancelReason(),
+                salesOrder.getApprovedBy(),
+                salesOrder.getApprovedByName(),
+                salesOrder.getApprovedAt(),
+                salesOrder.getRejectedBy(),
+                salesOrder.getRejectedByName(),
+                salesOrder.getRejectedAt(),
+                salesOrder.getRejectReason(),
                 salesOrder.getVersion(),
                 salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
     }
