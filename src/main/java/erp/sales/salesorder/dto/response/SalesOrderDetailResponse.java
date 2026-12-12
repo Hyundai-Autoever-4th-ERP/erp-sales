@@ -15,7 +15,7 @@ public record SalesOrderDetailResponse(
         String soNumber,
         @Schema(description = "요청 지점 코드 (지점 창고 코드)", example = "WH-BR-001")
         String branchCode,
-        @Schema(description = "상태 (REQUESTED: 승인 대기, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착)", example = "REQUESTED")
+        @Schema(description = "상태 (DRAFT: 작성 중, REQUESTED: 승인 대기, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착, CANCELLED: 취소)", example = "REQUESTED")
         SalesOrderStatus status,
         @Schema(description = "긴급 요청서 여부 (긴급 품목이 하나라도 있으면 true)", example = "true")
         boolean urgent,
@@ -33,6 +33,16 @@ public record SalesOrderDetailResponse(
         Long totalQuantity,
         @Schema(description = "총 금액 (품목별 단가 × 수량 합계)", example = "109000")
         BigDecimal totalAmount,
+        @Schema(description = "취소자 사번 (취소 전에는 null)", example = "BR001", nullable = true)
+        String cancelledBy,
+        @Schema(description = "취소자 이름 (취소 시점 이름, 취소 전에는 null)", example = "이상철", nullable = true)
+        String cancelledByName,
+        @Schema(description = "취소 시각 (취소 전에는 null)", example = "2026-12-11T14:00:00", nullable = true)
+        LocalDateTime cancelledAt,
+        @Schema(description = "취소 사유 (취소 전에는 null)", example = "중복 요청으로 취소", nullable = true)
+        String cancelReason,
+        @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
+        Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
         List<SalesOrderLineResponse> lines
 ) {
@@ -50,6 +60,11 @@ public record SalesOrderDetailResponse(
                 salesOrder.getRequestedDeliveryDate(),
                 salesOrder.getTotalQuantity(),
                 salesOrder.getTotalAmount(),
+                salesOrder.getCancelledBy(),
+                salesOrder.getCancelledByName(),
+                salesOrder.getCancelledAt(),
+                salesOrder.getCancelReason(),
+                salesOrder.getVersion(),
                 salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
     }
 }

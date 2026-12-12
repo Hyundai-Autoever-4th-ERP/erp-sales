@@ -70,6 +70,12 @@ WHERE so.total_amount IS NULL;
 ALTER TABLE sales_orders ALTER COLUMN priority SET NOT NULL;
 ALTER TABLE sales_orders ALTER COLUMN total_amount SET NOT NULL;
 
+-- 지점 취소 정보 (취소 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(200);
+
 -- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)
 CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);

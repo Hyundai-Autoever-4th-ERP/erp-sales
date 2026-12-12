@@ -2,10 +2,13 @@ package erp.sales.salesorder;
 
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
+import erp.sales.common.auth.AuthUser;
+import erp.sales.common.auth.Role;
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
+import jakarta.persistence.EntityManager;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,11 +48,14 @@ class SalesOrderServiceTest {
     @Mock
     ItemClient itemClient;
 
+    @Mock
+    EntityManager entityManager;
+
     SalesOrderService salesOrderService;
 
     @BeforeEach
     void setUp() {
-        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, CLOCK);
+        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, CLOCK, entityManager);
         given(itemClient.findBySkus(anyCollection())).willReturn(Map.of("OIL-FLT-001",
                 new ItemInfo("OIL-FLT-001", "오일필터", "EA", new BigDecimal("3200"), true)));
         given(salesOrderRepository.findMaxSoSequence(anyString(), anyInt())).willReturn(Optional.empty());
@@ -87,7 +93,7 @@ class SalesOrderServiceTest {
         LocalDate tomorrow = NOW.toLocalDate().plusDays(1);
         salesOrderService.createSalesOrder(
                 new SalesOrderCreateRequest(tomorrow, null, List.of(new SalesOrderLineRequest("OIL-FLT-001", 1, null))),
-                "WH-BR-001", "BR001", "이상철");
+                new AuthUser("BR001", "이상철", Role.BRANCH_STAFF, "BRANCH", "WH-BR-001"));
     }
 
     private DataIntegrityViolationException violation(String sqlState, String constraintName) {

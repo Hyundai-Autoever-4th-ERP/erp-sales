@@ -74,6 +74,17 @@ public class SalesOrderLine {
                 requestLine.unitPrice(), requestLine.quantity(), priority);
     }
 
+    // 초안 수정 시 SalesOrder에서만 호출한다 (같은 라인 번호에 새 품목 내용을 덮어쓴다)
+    void overwrite(RequestLine requestLine) {
+        validate(requestLine);
+        this.sku = requestLine.sku();
+        this.nameSnapshot = requestLine.name();
+        this.unitSnapshot = requestLine.unit();
+        this.unitPriceSnapshot = requestLine.unitPrice();
+        this.quantity = requestLine.quantity();
+        this.priority = requestLine.priority() == null ? SalesOrderPriority.NORMAL : requestLine.priority();
+    }
+
     // 수량은 1 이상, 단가는 0 이상 (DB CHECK 제약과 같은 규칙)
     static void validate(RequestLine requestLine) {
         if (requestLine.quantity() < 1

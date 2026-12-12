@@ -2,13 +2,15 @@ package erp.sales.salesorder;
 
 import erp.sales.common.auth.AuthUser;
 import erp.sales.common.response.ApiResult;
-import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.docs.SalesOrderApi;
+import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
+import erp.sales.salesorder.dto.request.SalesOrderSubmitRequest;
+import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
-import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
+import erp.sales.salesorder.dto.response.SalesOrderListResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
@@ -30,15 +32,14 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ResponseEntity<ApiResult<SalesOrderDetailResponse>> createSalesOrder(
             AuthUser user, SalesOrderCreateRequest request) {
-        SalesOrderDetailResponse response = salesOrderService.createSalesOrder(
-                request, user.tenancyCode(), user.employeeNumber(), user.name());
+        SalesOrderDetailResponse response = salesOrderService.createSalesOrder(request, user);
         return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
                 .body(ApiResult.success(response));
     }
 
     // 목록 조회 (SO-01 본사·SO-04 지점) → delayed를 생략하면 지연 필터를 쓰지 않는다
     @Override
-    public ApiResult<PageResponse<SalesOrderSummaryResponse>> getSalesOrders(
+    public ApiResult<SalesOrderListResponse> getSalesOrders(
             AuthUser user, List<SalesOrderStatus> status, String branchCode, LocalDate from, LocalDate to,
             Boolean delayed, String keyword, Pageable pageable) {
         SalesOrderSearchCondition condition = new SalesOrderSearchCondition(
@@ -56,5 +57,35 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ApiResult<SalesOrderKpiResponse> getKpi(AuthUser user, LocalDate from, LocalDate to) {
         return ApiResult.success(salesOrderService.getKpi(from, to, user));
+    }
+
+    // 임시저장 (SO-05) → 요청 지점·요청자는 로그인 사용자, 201 Created + Location 헤더 + 상세 응답
+    @Override
+    public ResponseEntity<ApiResult<SalesOrderDetailResponse>> createDraft(
+            AuthUser user, SalesOrderCreateRequest request) {
+        SalesOrderDetailResponse response = salesOrderService.createDraft(request, user);
+        return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
+                .body(ApiResult.success(response));
+    }
+
+    // 초안 수정 (SO-05) → 자기 지점의 작성 중(DRAFT) 요청서만
+    @Override
+    public ApiResult<SalesOrderDetailResponse> updateDraft(
+            AuthUser user, String soNumber, SalesOrderUpdateRequest request) {
+        return ApiResult.success(salesOrderService.updateDraft(soNumber, request, user));
+    }
+
+    // 제출 → DRAFT에서 REQUESTED로
+    @Override
+    public ApiResult<SalesOrderDetailResponse> submitSalesOrder(
+            AuthUser user, String soNumber, SalesOrderSubmitRequest request) {
+        return ApiResult.success(salesOrderService.submitSalesOrder(soNumber, request.version(), user));
+    }
+
+    // 취소 → 승인 전(DRAFT, REQUESTED) 요청서만, 사유 필수
+    @Override
+    public ApiResult<SalesOrderDetailResponse> cancelSalesOrder(
+            AuthUser user, String soNumber, SalesOrderCancelRequest request) {
+        return ApiResult.success(salesOrderService.cancelSalesOrder(soNumber, request.version(), request.reason(), user));
     }
 }
