@@ -413,7 +413,7 @@ public interface SalesOrderApi {
             - 승인자는 로그인 사용자, 승인 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
             - 재고는 승인할 때 확인하거나 예약하지 않습니다. 출고할 때 본사 창고의 가용 재고를 확인합니다.
             - 요청 본문은 없습니다. 승인 대기 요청서는 내용이 바뀌지 않으므로 `version`을 보내지 않습니다.
-            - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공하고, 나머지는 `409 SALES_ORDER_INVALID_STATUS`입니다.
+            - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공합니다. 뒤 요청이 승인·반려면 `409 SALES_ORDER_INVALID_STATUS`, 승인 전 화면에서 보낸 지점 취소면 `409 CONCURRENT_MODIFICATION`입니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "승인 성공 (승인된 요청서 상세 반환)", useReturnTypeSchema = true,
@@ -445,7 +445,7 @@ public interface SalesOrderApi {
             - 반려자는 로그인 사용자, 반려 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
             - 승인 전이므로 재고에는 영향이 없습니다.
             - 승인 대기 요청서는 내용이 바뀌지 않으므로 `version`을 보내지 않습니다.
-            - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공하고, 나머지는 `409 SALES_ORDER_INVALID_STATUS`입니다.
+            - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공합니다. 뒤 요청이 승인·반려면 `409 SALES_ORDER_INVALID_STATUS`, 승인 전 화면에서 보낸 지점 취소면 `409 CONCURRENT_MODIFICATION`입니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "반려 성공 (반려된 요청서 상세 반환)", useReturnTypeSchema = true,

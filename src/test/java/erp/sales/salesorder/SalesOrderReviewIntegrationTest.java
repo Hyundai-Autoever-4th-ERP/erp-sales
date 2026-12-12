@@ -183,6 +183,34 @@ class SalesOrderReviewIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
     }
 
+    @Test
+    @DisplayName("승인 전에 연 화면의 버전으로 지점이 취소하면 409 동시 수정을 반환한다")
+    void cancel_staleVersionAfterApproved() throws Exception {
+        String soNumber = createRequested();
+        long openedVersion = version(soNumber);
+        approve(soNumber).andExpect(status().isOk());
+
+        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": %d, "reason": "필요 없음"}""".formatted(openedVersion)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+    }
+
+    @Test
+    @DisplayName("반려하면 지점 사용자도 상세에서 반려자와 사유를 볼 수 있다")
+    void reject_visibleToBranch() throws Exception {
+        String soNumber = createRequested();
+        reject(soNumber, "본사 재고 부족").andExpect(status().isOk());
+
+        mockMvc.perform(get(URL + "/" + soNumber))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.rejectedByName").value("박철수"))
+                .andExpect(jsonPath("$.data.rejectReason").value("본사 재고 부족"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
