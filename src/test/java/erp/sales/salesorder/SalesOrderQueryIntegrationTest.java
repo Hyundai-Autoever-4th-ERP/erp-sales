@@ -312,6 +312,74 @@ class SalesOrderQueryIntegrationTest {
     }
 
     @Test
+    @DisplayName("상태를 고르지 않으면 임시저장·취소 건도 빼고 조회한다")
+    void list_defaultExcludesDraftAndCancelled() throws Exception {
+        saveKpiOrders();
+        saveDraftAndCancelled();
+
+        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, branch("WH-BR-001")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(4));
+    }
+
+    @Test
+    @DisplayName("지점 사용자는 status=DRAFT로 자기 지점 임시저장 요청서를 조회한다")
+    void list_branchDraftWhenSelected() throws Exception {
+        saveKpiOrders();
+        saveDraftAndCancelled();
+
+        mockMvc.perform(get(URL).param("status", "DRAFT").header(HttpHeaders.AUTHORIZATION, branch("WH-BR-001")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].soNumber").value("SO-2026-0008"));
+    }
+
+    @Test
+    @DisplayName("목록 응답에 상태만 뺀 같은 조건의 상태 탭 건수가 담긴다")
+    void list_statusCounts() throws Exception {
+        saveKpiOrders();
+        saveDraftAndCancelled();
+
+        mockMvc.perform(get(URL).param("status", "SHIPPED").header(HttpHeaders.AUTHORIZATION, branch("WH-BR-001")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.all").value(4))
+                .andExpect(jsonPath("$.data.statusCounts.draft").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.requested").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.approved").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.rejected").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.shipped").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.received").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.cancelled").value(1));
+    }
+
+    @Test
+    @DisplayName("본사는 임시저장 요청서를 목록·탭 건수에서 볼 수 없고, status=DRAFT로 골라도 나오지 않는다")
+    void list_hqExcludesDraft() throws Exception {
+        saveKpiOrders();
+        saveDraftAndCancelled();
+
+        mockMvc.perform(get(URL).param("status", "DRAFT").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(0))
+                .andExpect(jsonPath("$.data.statusCounts.draft").value(0))
+                .andExpect(jsonPath("$.data.statusCounts.all").value(6))
+                .andExpect(jsonPath("$.data.statusCounts.cancelled").value(1));
+    }
+
+    @Test
+    @DisplayName("KPI 전체는 임시저장·거절·취소를 빼고 센다")
+    void kpi_excludesDraftAndCancelled() throws Exception {
+        saveKpiOrders();
+        saveDraftAndCancelled();
+
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, branch("WH-BR-001")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(4))
+                .andExpect(jsonPath("$.data.requested").value(1));
+    }
+
+    @Test
     @DisplayName("delayed=true면 지연 요청서만 조회한다")
     void list_delayed() throws Exception {
         saveKpiOrders();
@@ -467,6 +535,11 @@ class SalesOrderQueryIntegrationTest {
         save("SO-2026-0005", "WH-BR-001", SalesOrderStatus.REJECTED, TODAY.minusDays(1), SalesOrderPriority.NORMAL);
         save("SO-2026-0006", "WH-BR-002", SalesOrderStatus.REQUESTED, TODAY.plusDays(1), SalesOrderPriority.NORMAL);
         save("SO-2026-0007", "WH-BR-002", SalesOrderStatus.SHIPPED, TODAY, SalesOrderPriority.NORMAL);
+    }
+
+    private void saveDraftAndCancelled() {
+        save("SO-2026-0008", "WH-BR-001", SalesOrderStatus.DRAFT, TODAY.plusDays(5), SalesOrderPriority.NORMAL);
+        save("SO-2026-0009", "WH-BR-001", SalesOrderStatus.CANCELLED, TODAY.plusDays(5), SalesOrderPriority.NORMAL);
     }
 
     private void saveKeywordOrders() {
