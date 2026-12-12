@@ -2,6 +2,8 @@ package erp.sales.salesorder;
 
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
+import erp.sales.common.auth.AuthUser;
+import erp.sales.common.auth.Role;
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
@@ -91,7 +93,7 @@ class SalesOrderServiceTest {
         LocalDate tomorrow = NOW.toLocalDate().plusDays(1);
         salesOrderService.createSalesOrder(
                 new SalesOrderCreateRequest(tomorrow, null, List.of(new SalesOrderLineRequest("OIL-FLT-001", 1, null))),
-                "WH-BR-001", "BR001", "이상철");
+                new AuthUser("BR001", "이상철", Role.BRANCH_STAFF, "BRANCH", "WH-BR-001"));
     }
 
     private DataIntegrityViolationException violation(String sqlState, String constraintName) {

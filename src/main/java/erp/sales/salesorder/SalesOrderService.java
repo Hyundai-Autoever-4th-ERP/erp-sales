@@ -90,18 +90,16 @@ public class SalesOrderService {
     private final EntityManager entityManager;
 
     // 요청서 작성: 바로 REQUESTED로 저장하고, 품목의 부품명·단가는 지금 Item 값을 복사한다
-    // 요청 지점·요청자는 컨트롤러가 로그인 토큰에서 꺼내 넘겨준다
+    // 요청 지점·요청자는 로그인 사용자에서 정한다 (지점 코드가 없는 지점 계정이면 403)
     @Transactional
-    public SalesOrderDetailResponse createSalesOrder(SalesOrderCreateRequest request, String branchCode,
-                                                     String requestedBy, String requestedByName) {
-        return create(SalesOrderStatus.REQUESTED, request, branchCode, requestedBy, requestedByName);
+    public SalesOrderDetailResponse createSalesOrder(SalesOrderCreateRequest request, AuthUser user) {
+        return create(SalesOrderStatus.REQUESTED, request, user);
     }
 
     // 임시저장: DRAFT로 저장한다 (검사·부품 스냅샷·요청 번호는 작성과 같다)
     @Transactional
-    public SalesOrderDetailResponse createDraft(SalesOrderCreateRequest request, String branchCode,
-                                                String requestedBy, String requestedByName) {
-        return create(SalesOrderStatus.DRAFT, request, branchCode, requestedBy, requestedByName);
+    public SalesOrderDetailResponse createDraft(SalesOrderCreateRequest request, AuthUser user) {
+        return create(SalesOrderStatus.DRAFT, request, user);
     }
 
     // 목록 조회 (SO-01 본사·SO-04 지점). 지점 사용자는 자기 지점만, 본사는 지점 코드로 거를 수 있다
@@ -208,8 +206,11 @@ public class SalesOrderService {
     }
 
     // 작성·임시저장 공통: 검사 → 부품 스냅샷 → 저장 (요청 번호가 겹치면 409)
-    private SalesOrderDetailResponse create(SalesOrderStatus status, SalesOrderCreateRequest request,
-                                            String branchCode, String requestedBy, String requestedByName) {
+    private SalesOrderDetailResponse create(SalesOrderStatus status, SalesOrderCreateRequest request, AuthUser user) {
+        // 요청 지점: 지점 코드가 없는 지점 계정이면 403 (빈 지점 코드로 저장되지 않게, 검사·부품 조회 전에)
+        // 작성·임시저장은 지점 역할만 호출할 수 있어서(@RequireRoles) 여기서는 항상 지점 코드가 나온다
+        String branchCode = branchScope(user);
+
         // 같은 SKU가 두 줄이면 400 (부품 조회 전에)
         validateUniqueSkus(request.lines());
 
@@ -222,9 +223,9 @@ public class SalesOrderService {
 
         String soNumber = nextSoNumber(now.getYear());
         SalesOrder salesOrder = status == SalesOrderStatus.DRAFT
-                ? SalesOrder.draft(soNumber, branchCode, request.note(), requestedBy, requestedByName,
+                ? SalesOrder.draft(soNumber, branchCode, request.note(), user.employeeNumber(), user.name(),
                 now, request.requestedDeliveryDate(), requestLines)
-                : SalesOrder.request(soNumber, branchCode, request.note(), requestedBy, requestedByName,
+                : SalesOrder.request(soNumber, branchCode, request.note(), user.employeeNumber(), user.name(),
                 now, request.requestedDeliveryDate(), requestLines);
 
         try {

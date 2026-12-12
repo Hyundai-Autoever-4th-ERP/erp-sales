@@ -98,6 +98,37 @@ class SalesOrderDraftIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "/drafts"})
+    @DisplayName("지점 사용자인데 토큰에 지점 코드가 없으면 작성·임시저장 모두 403이고 저장되지 않는다")
+    void create_branchWithoutTenancyCode(String path) throws Exception {
+        Map<String, Object> claims = TestTokens.claims("BRANCH_STAFF");
+        claims.remove("tenancyCode");
+
+        mockMvc.perform(post(URL + path)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + TestTokens.token(claims))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(oneLine("OIL-FLT-001"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+
+        assertThat(jdbcTemplate.queryForObject("select count(*) from sales_orders", Long.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "/drafts"})
+    @DisplayName("지점 사용자인데 토큰의 지점 코드가 비어 있으면 작성·임시저장 모두 403이고 저장되지 않는다")
+    void create_branchWithBlankTenancyCode(String path) throws Exception {
+        mockMvc.perform(post(URL + path)
+                        .header(HttpHeaders.AUTHORIZATION, branch("  "))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(oneLine("OIL-FLT-001"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+
+        assertThat(jdbcTemplate.queryForObject("select count(*) from sales_orders", Long.class)).isZero();
+    }
+
     @Test
     @DisplayName("초안 수정으로 품목을 바꾸면 기존 SKU는 저장된 단가를 유지하고 새 SKU만 지금 단가를 가져온다")
     void update_replaceLines() throws Exception {

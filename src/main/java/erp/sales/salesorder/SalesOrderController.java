@@ -32,8 +32,7 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ResponseEntity<ApiResult<SalesOrderDetailResponse>> createSalesOrder(
             AuthUser user, SalesOrderCreateRequest request) {
-        SalesOrderDetailResponse response = salesOrderService.createSalesOrder(
-                request, user.tenancyCode(), user.employeeNumber(), user.name());
+        SalesOrderDetailResponse response = salesOrderService.createSalesOrder(request, user);
         return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
                 .body(ApiResult.success(response));
     }
@@ -64,8 +63,7 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ResponseEntity<ApiResult<SalesOrderDetailResponse>> createDraft(
             AuthUser user, SalesOrderCreateRequest request) {
-        SalesOrderDetailResponse response = salesOrderService.createDraft(
-                request, user.tenancyCode(), user.employeeNumber(), user.name());
+        SalesOrderDetailResponse response = salesOrderService.createDraft(request, user);
         return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
                 .body(ApiResult.success(response));
     }
