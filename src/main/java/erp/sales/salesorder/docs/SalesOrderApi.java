@@ -27,13 +27,19 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import java.time.LocalDate;
 import java.util.List;
 
 // 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
-@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·조회 API")
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소 API")
 @RequestMapping("/api/v1/sales-orders")
 public interface SalesOrderApi {
 
@@ -104,20 +110,23 @@ public interface SalesOrderApi {
             - 지점 사용자는 **자기 지점** 요청서만 조회합니다. `branchCode`를 보내도 무시합니다.
             - 본사·관리자는 전체 지점을 조회하고, `branchCode`로 한 지점만 거를 수 있습니다.
             - 모든 검색 조건은 선택입니다. 여러 개를 보내면 모두 만족하는 요청서만 조회합니다.
-            - `status`는 여러 개를 보낼 수 있습니다. 예: `status=REQUESTED&status=APPROVED&status=SHIPPED`(진행 중) 생략하면 **거절(`REJECTED`)을 뺀** 전체이고, 거절 건은 `status=REJECTED`로 직접 골랐을 때만 조회합니다.
+            - `status`는 여러 개를 보낼 수 있습니다. 예: `status=REQUESTED&status=APPROVED&status=SHIPPED`(진행 중)
+            - `status`를 생략하면 **승인 대기·출고 대기·배송 중·도착**만 조회합니다. 거절(`REJECTED`)·작성 중(`DRAFT`)·취소(`CANCELLED`)는 직접 골랐을 때만 조회합니다.
+            - 작성 중(`DRAFT`) 요청서는 **지점 사용자에게만** 보입니다. 본사·관리자는 `status=DRAFT`로 골라도 나오지 않습니다.
             - `from`, `to`는 요청일 기준이며 **둘 다 보내거나 둘 다 생략**합니다. 두 날짜를 포함하고, 최대 365일입니다.
               둘 다 생략하면 **최근 90일**(오늘 포함)입니다.
             - `delayed=true`는 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은(승인 대기·출고 대기·배송 중) 요청서만 조회합니다.
             - `keyword`는 요청 번호, 지점 코드, 품목의 SKU·부품명 일부로 검색합니다. 대소문자를 구분하지 않고 앞뒤 공백은 무시합니다.
             - 기본값은 한 페이지 20개, 요청일 최신순입니다. `page`는 **0부터** 시작하고, `size`는 10·20·50만 가능합니다.
             - 정렬(`sort`)은 `requestedAt`, `requestedDeliveryDate`, `totalQuantity`, `totalAmount`만 가능합니다. 예: `sort=totalAmount,desc`
+            - 응답의 `statusCounts`(상태 탭 건수)는 `status`를 **뺀** 나머지 조건을 적용한 건수입니다. 어느 탭을 보고 있어도 탭 숫자는 같고, `all`은 `status`를 생략한 목록의 건수와 같습니다.
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = LIST_RESPONSE)))
     @ApiResponse(responseCode = "400", description = """
             요청 값 오류
-            - 없는 상태 값 (예: `status=DRAFT`)
+            - 없는 상태 값 (예: `status=CANCELED`)
             - 날짜 형식 오류 (`yyyy-MM-dd`가 아님)
             - `from`, `to` 중 하나만 보냄, `from`이 `to`보다 늦음, 기간이 365일을 넘음
             - `delayed`가 true/false가 아님
@@ -131,7 +140,7 @@ public interface SalesOrderApi {
     @GetMapping
     ApiResult<SalesOrderListResponse> getSalesOrders(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
-            @Parameter(description = "상태 (여러 개 가능, 생략: 거절을 뺀 전체)")
+            @Parameter(description = "상태 (여러 개 가능, 생략: 거절·작성 중·취소를 뺀 전체)")
             @RequestParam(name = "status", required = false) List<SalesOrderStatus> status,
             @Parameter(description = "지점 코드 (본사만 사용, 정확히 일치)", example = "WH-BR-001")
             @RequestParam(name = "branchCode", required = false) String branchCode,
@@ -155,7 +164,7 @@ public interface SalesOrderApi {
             - 요청일 기간은 **목록과 같은 규칙**입니다. `from`, `to`를 둘 다 보내거나 둘 다 생략하고,
               생략하면 **최근 90일**(오늘 포함), 최대 365일입니다. 카드를 눌러 같은 기간의 목록을 열면 건수가 같습니다.
             - 기간 외의 목록 검색 조건(상태·지점·검색어)은 적용하지 않습니다.
-            - `activeTotal`: 거절을 뺀 전체 (상태를 고르지 않은 목록의 건수와 같음)
+            - `activeTotal`: 작성 중·거절·취소를 뺀 전체 (상태를 고르지 않은 목록의 건수, 목록 `statusCounts.all`과 같음)
             - `requested`: 승인 대기, `approved`: 출고 대기, `shipped`: 배송 중(지점 화면의 도착 대기)
             - `delayed`: 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은 요청서 (`delayed=true` 목록의 건수와 같음)
             """)
@@ -188,11 +197,13 @@ public interface SalesOrderApi {
             - 본사·관리자는 모든 지점의 요청서를 볼 수 있습니다.
             - 지점 사용자는 **자기 지점** 요청서만 볼 수 있습니다. 다른 지점 요청서는 존재 여부를 알 수 없도록 `404`입니다.
             - 품목의 부품명·단위·단가는 **작성 시점** 값입니다. 이후 부품 정보가 바뀌어도 그대로입니다.
+            - 작성 중(`DRAFT`) 요청서는 같은 지점 사용자만 볼 수 있습니다. 본사·관리자가 조회하면 `404`입니다.
+            - 취소 정보(`cancelledBy`, `cancelledByName`, `cancelledAt`, `cancelReason`)는 취소 전에는 `null`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = CREATE_RESPONSE)))
-    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서",
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나, 다른 지점의 요청서이거나, 본사가 작성 중 요청서를 조회함",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
@@ -203,23 +214,138 @@ public interface SalesOrderApi {
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
             @PathVariable("soNumber") String soNumber);
 
-    @Operation(summary = "지점 발주 요청서 임시저장")
+    @Operation(summary = "지점 발주 요청서 임시저장", description = """
+            작성 중인 요청서를 본사에 보내지 않고 저장합니다. (화면 SO-05 임시저장)
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF
+
+            **동작 규칙**
+            - 요청 본문과 검사 규칙은 **작성 API와 같습니다.** 저장 상태만 `DRAFT`(작성 중)입니다.
+            - 요청 번호는 저장할 때 바로 부여됩니다. 요청 시각(`requestedAt`)은 저장 시각이고, 제출하면 제출 시각으로 바뀝니다.
+            - 작성 중 요청서는 **같은 지점 사용자에게만** 보입니다. 본사 목록·상세·KPI에는 나오지 않습니다.
+            - 저장한 뒤 초안 수정(`PATCH /{soNumber}`)으로 고치고, 제출(`POST /{soNumber}/submit`)로 본사에 보냅니다.
+            - 성공하면 `Location` 헤더에 새 요청서의 주소가 담깁니다.
+            """)
+    @ApiResponse(responseCode = "201", description = "임시저장 성공 (저장된 요청서 상세 반환)", useReturnTypeSchema = true,
+            headers = @Header(name = "Location", description = "새 요청서 주소 (예: /api/v1/sales-orders/SO-2026-0001)",
+                    schema = @Schema(type = "string")),
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = DRAFT_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "요청 값 오류 (작성 API와 같음)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "부품이 없음",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = ITEM_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "거래 중단된 부품, 또는 동시 저장으로 요청 번호가 겹침 (다시 요청)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "거래 중단 부품", value = ITEM_INACTIVE),
+                            @ExampleObject(name = "요청 번호 충돌", value = SALES_ORDER_NUMBER_CONFLICT)
+                    }))
+    @ApiResponse(responseCode = "503", description = "부품 서비스 장애·응답 지연으로 부품 정보를 불러오지 못함 (잠시 후 다시 요청)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = ITEM_SERVICE_UNAVAILABLE)))
     @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @PostMapping("/drafts")
     ResponseEntity<ApiResult<SalesOrderDetailResponse>> createDraft(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderCreateRequest.class),
+                            examples = @ExampleObject(value = CREATE_REQUEST)))
             @Valid @RequestBody SalesOrderCreateRequest request);
 
-    @Operation(summary = "지점 발주 요청서 초안 수정")
+    @Operation(summary = "지점 발주 요청서 초안 수정", description = """
+            작성 중(`DRAFT`)인 요청서를 고칩니다. (화면 SO-05)
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF (자기 지점 요청서만)
+
+            **동작 규칙**
+            - `DRAFT` 상태만 수정할 수 있습니다. 제출한 뒤에는 취소하고 다시 작성합니다.
+            - **보낸 필드만 바뀝니다.** 보내지 않은 필드는 그대로입니다. 바꿀 값이 하나도 없으면 400입니다.
+            - `note`에 빈 문자열(`""`)을 보내면 비고를 지웁니다.
+            - `lines`를 보내면 품목 전체를 교체하고, 라인 번호를 1부터 다시 매기고, 긴급 여부·총 수량·총 금액을 다시 계산합니다.
+            - 이미 있던 SKU는 **처음 저장한 부품명·단위·단가**를 그대로 쓰고, 새로 넣은 SKU만 부품 정보에서 지금 값을 가져옵니다.
+            - 다른 지점 요청서는 존재 여부를 알 수 없도록 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "수정 성공 (수정된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = DRAFT_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = """
+            요청 값 오류
+            - 바꿀 값이 하나도 없음 (`{}`)
+            - 도착 희망일이 오늘 이전이거나 60일 초과
+            - 품목 0개 또는 100개 초과, 수량 1 미만, 같은 SKU가 두 줄
+            - 비고 500자 초과, JSON 형식 오류
+            """,
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서, 또는 새로 넣은 부품이 없음",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "요청서 없음", value = SALES_ORDER_NOT_FOUND),
+                            @ExampleObject(name = "부품 없음", value = ITEM_NOT_FOUND)
+                    }))
+    @ApiResponse(responseCode = "409", description = "작성 중이 아닌 요청서, 거래 중단된 부품, 또는 다른 사용자가 먼저 수정함",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "작성 중이 아님", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "거래 중단 부품", value = ITEM_INACTIVE),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
+                    }))
+    @ApiResponse(responseCode = "503", description = "부품 서비스 장애·응답 지연 (새 SKU를 넣었을 때만)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = ITEM_SERVICE_UNAVAILABLE)))
     @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @PatchMapping("/{soNumber}")
     ApiResult<SalesOrderDetailResponse> updateDraft(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
             @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderUpdateRequest.class),
+                            examples = @ExampleObject(value = UPDATE_REQUEST)))
             @Valid @RequestBody SalesOrderUpdateRequest request);
 
-    @Operation(summary = "지점 발주 요청서 제출")
+    @Operation(summary = "지점 발주 요청서 제출", description = """
+            작성 중(`DRAFT`) 요청서를 본사에 제출합니다. 상태가 `REQUESTED`(승인 대기)가 됩니다.
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF (자기 지점 요청서만)
+
+            **동작 규칙**
+            - `DRAFT` 상태만 제출할 수 있습니다.
+            - 요청 시각(`requestedAt`)은 제출 시각(한국 시간)으로 바뀝니다. 요청자는 처음 저장한 사람 그대로입니다.
+            - 임시저장해 둔 사이 도착 희망일이 오늘 이전이 되었으면 제출할 수 없습니다(400). 초안 수정으로 날짜를 바꾼 뒤 제출합니다.
+            - 요청 본문은 없습니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "제출 성공 (제출된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = CREATE_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "도착 희망일이 오늘 이전",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "작성 중이 아닌 요청서, 또는 다른 사용자가 먼저 수정함",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "작성 중이 아님", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
+                    }))
     @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @PostMapping("/{soNumber}/submit")
     ApiResult<SalesOrderDetailResponse> submitSalesOrder(
@@ -227,13 +353,45 @@ public interface SalesOrderApi {
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
             @PathVariable("soNumber") String soNumber);
 
-    @Operation(summary = "지점 발주 요청서 취소")
+    @Operation(summary = "지점 발주 요청서 취소", description = """
+            승인 전 요청서를 지점이 취소합니다. 상태가 `CANCELLED`(취소)가 됩니다.
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF (자기 지점 요청서만)
+
+            **동작 규칙**
+            - `DRAFT`(작성 중), `REQUESTED`(승인 대기)만 취소할 수 있습니다. 승인·거절된 뒤에는 취소할 수 없습니다.
+            - 취소 사유는 필수입니다. (공백 불가, 200자 이하)
+            - 취소자는 로그인 사용자, 취소 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - 승인 전이므로 재고에는 영향이 없습니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "취소 성공 (취소된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = CANCEL_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "취소 사유가 없거나 비어 있음, 200자 초과",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·거절 이후), 또는 다른 사용자가 먼저 수정함",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "취소할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
+                    }))
     @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
     @PostMapping("/{soNumber}/cancel")
     ApiResult<SalesOrderDetailResponse> cancelSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
             @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderCancelRequest.class),
+                            examples = @ExampleObject(value = CANCEL_REQUEST)))
             @Valid @RequestBody SalesOrderCancelRequest request);
 
     // 요청 예시
@@ -245,6 +403,21 @@ public interface SalesOrderApi {
                 { "sku": "OIL-FLT-001", "quantity": 10, "priority": "URGENT" },
                 { "sku": "BRK-PAD-FR-001", "quantity": 2 }
               ]
+            }""";
+
+    String UPDATE_REQUEST = """
+            {
+              "requestedDeliveryDate": "2026-12-18",
+              "note": "수량 조정",
+              "lines": [
+                { "sku": "BRK-PAD-FR-001", "quantity": 3 },
+                { "sku": "BAT-12V-60", "quantity": 1, "priority": "URGENT" }
+              ]
+            }""";
+
+    String CANCEL_REQUEST = """
+            {
+              "reason": "중복 요청으로 취소"
             }""";
 
     // 응답 예시
@@ -263,6 +436,64 @@ public interface SalesOrderApi {
                 "requestedDeliveryDate": "2026-12-16",
                 "totalQuantity": null,
                 "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                ]
+              },
+              "error": null
+            }""";
+
+    String DRAFT_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "DRAFT",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                ]
+              },
+              "error": null
+            }""";
+
+    String CANCEL_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "CANCELLED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": "BR001",
+                "cancelledByName": "이상철",
+                "cancelledAt": "2026-12-09T14:00:00",
+                "cancelReason": "중복 요청으로 취소",
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -294,7 +525,17 @@ public interface SalesOrderApi {
                 "page": 0,
                 "size": 20,
                 "totalElements": 1,
-                "totalPages": 1
+                "totalPages": 1,
+                "statusCounts": {
+                  "all": 1,
+                  "draft": 0,
+                  "requested": 1,
+                  "approved": 0,
+                  "rejected": 0,
+                  "shipped": 0,
+                  "received": 0,
+                  "cancelled": 0
+                }
               },
               "error": null
             }""";
@@ -360,6 +601,26 @@ public interface SalesOrderApi {
               "error": {
                 "code": "SALES_ORDER_NOT_FOUND",
                 "message": "발주 요청서를 찾을 수 없습니다."
+              }
+            }""";
+
+    String SALES_ORDER_INVALID_STATUS = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_INVALID_STATUS",
+                "message": "현재 요청서 상태에서는 할 수 없는 작업입니다."
+              }
+            }""";
+
+    String CONCURRENT_MODIFICATION = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "CONCURRENT_MODIFICATION",
+                "message": "다른 사용자가 먼저 수정했습니다. 새로고침 후 다시 시도해 주세요."
               }
             }""";
 
