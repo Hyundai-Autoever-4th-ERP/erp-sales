@@ -9,6 +9,7 @@ import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
 import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
+import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
@@ -31,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional(readOnly = true)
@@ -84,30 +87,14 @@ public class SalesOrderService {
     @Transactional
     public SalesOrderDetailResponse createSalesOrder(SalesOrderCreateRequest request, String branchCode,
                                                      String requestedBy, String requestedByName) {
-        // 같은 SKU가 두 줄이면 400 (부품 조회 전에)
-        validateUniqueSkus(request.lines());
+        return create(SalesOrderStatus.REQUESTED, request, branchCode, requestedBy, requestedByName);
+    }
 
-        // 도착 희망일이 오늘 ~ 60일 이후가 아니면 400 (부품 조회 전에)
-        LocalDateTime now = LocalDateTime.now(clock.withZone(BUSINESS_ZONE));
-        SalesOrder.validateDeliveryDate(now, request.requestedDeliveryDate());
-
-        // 부품: 지금 이름·단가를 가져와 스냅샷으로 쓴다 (없으면 404, 거래 중단이면 409)
-        List<RequestLine> requestLines = toRequestLines(request.lines());
-
-        SalesOrder salesOrder = SalesOrder.request(nextSoNumber(now.getYear()), branchCode, request.note(),
-                requestedBy, requestedByName, now, request.requestedDeliveryDate(), requestLines);
-
-        try {
-            // 바로 INSERT를 실행해서 요청 번호 UNIQUE 위반을 이 자리에서 잡는다
-            salesOrderRepository.saveAndFlush(salesOrder);
-        } catch (DataIntegrityViolationException e) {
-            // 동시에 작성되어 같은 번호를 받은 경우 → DB UNIQUE 제약이 막음 → 409 (다시 요청하면 다음 번호를 받는다)
-            if (isSoNumberConflict(e)) {
-                throw new BusinessException(ErrorCode.SALES_ORDER_NUMBER_CONFLICT);
-            }
-            throw e;
-        }
-        return SalesOrderDetailResponse.from(salesOrder);
+    // 임시저장: DRAFT로 저장한다 (검사·부품 스냅샷·요청 번호는 작성과 같다)
+    @Transactional
+    public SalesOrderDetailResponse createDraft(SalesOrderCreateRequest request, String branchCode,
+                                                String requestedBy, String requestedByName) {
+        return create(SalesOrderStatus.DRAFT, request, branchCode, requestedBy, requestedByName);
     }
 
     // 목록 조회 (SO-01 본사·SO-04 지점). 지점 사용자는 자기 지점만, 본사는 지점 코드로 거를 수 있다
@@ -136,6 +123,8 @@ public class SalesOrderService {
         String scope = branchScope(user);
         SalesOrder salesOrder = salesOrderRepository.findDetailBySoNumber(soNumber)
                 .filter(order -> scope == null || scope.equals(order.getBranchCode()))
+                // 임시저장(DRAFT)은 지점 사용자에게만 보인다 (본사에는 없는 것과 같게 404)
+                .filter(order -> scope != null || order.getStatus() != SalesOrderStatus.DRAFT)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
         return SalesOrderDetailResponse.from(salesOrder);
     }
@@ -147,6 +136,97 @@ public class SalesOrderService {
         LocalDate today = today();
         RequestedPeriod period = resolvePeriod(from, to, today);
         return salesOrderRepository.summarize(scope, period.start(), period.end(), today);
+    }
+
+    // 초안 수정: 보낸 값만 바꾸고, 품목을 보내면 통째로 바꾼다
+    // 이미 있던 SKU는 처음 저장한 부품명·단위·단가를 그대로 쓰고, 새 SKU만 지금 Item 값을 복사한다
+    @Transactional
+    public SalesOrderDetailResponse updateDraft(String soNumber, SalesOrderUpdateRequest request, AuthUser user) {
+        // 바꿀 값이 하나도 없으면 400
+        if (!request.hasChanges()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+
+        // 도착 희망일을 바꾼다면 오늘 ~ 60일 이후, 품목을 바꾼다면 같은 SKU가 두 줄이면 400 (부품 조회 전에)
+        LocalDateTime now = LocalDateTime.now(clock.withZone(BUSINESS_ZONE));
+        if (request.requestedDeliveryDate() != null) {
+            SalesOrder.validateDeliveryDate(now, request.requestedDeliveryDate());
+        }
+        if (request.lines() != null) {
+            validateUniqueSkus(request.lines());
+        }
+
+        SalesOrder salesOrder = findForUpdate(soNumber, user);
+
+        // Item을 부르기 전에 상태부터 확인한다 (제출된 요청서에 없는 SKU를 보내도 404가 아니라 409가 나오게)
+        if (salesOrder.getStatus() != SalesOrderStatus.DRAFT) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+
+        List<RequestLine> requestLines = request.lines() == null ? null : toRevisedLines(salesOrder, request.lines());
+        salesOrder.revise(
+                request.requestedDeliveryDate() != null ? request.requestedDeliveryDate() : salesOrder.getRequestedDeliveryDate(),
+                toNote(request.note(), salesOrder.getNote()),
+                requestLines,
+                now);
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 제출: DRAFT → REQUESTED (요청 시각은 제출 시각)
+    @Transactional
+    public SalesOrderDetailResponse submitSalesOrder(String soNumber, AuthUser user) {
+        SalesOrder salesOrder = findForUpdate(soNumber, user);
+        salesOrder.submit(LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 취소: DRAFT·REQUESTED → CANCELLED (취소자는 로그인 사용자, 취소 시각은 지금, 사유는 요청에서)
+    @Transactional
+    public SalesOrderDetailResponse cancelSalesOrder(String soNumber, String reason, AuthUser user) {
+        SalesOrder salesOrder = findForUpdate(soNumber, user);
+        salesOrder.cancel(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), reason);
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 작성·임시저장 공통: 검사 → 부품 스냅샷 → 저장 (요청 번호가 겹치면 409)
+    private SalesOrderDetailResponse create(SalesOrderStatus status, SalesOrderCreateRequest request,
+                                            String branchCode, String requestedBy, String requestedByName) {
+        // 같은 SKU가 두 줄이면 400 (부품 조회 전에)
+        validateUniqueSkus(request.lines());
+
+        // 도착 희망일이 오늘 ~ 60일 이후가 아니면 400 (부품 조회 전에)
+        LocalDateTime now = LocalDateTime.now(clock.withZone(BUSINESS_ZONE));
+        SalesOrder.validateDeliveryDate(now, request.requestedDeliveryDate());
+
+        // 부품: 지금 이름·단가를 가져와 스냅샷으로 쓴다 (없으면 404, 거래 중단이면 409)
+        List<RequestLine> requestLines = toRequestLines(request.lines());
+
+        String soNumber = nextSoNumber(now.getYear());
+        SalesOrder salesOrder = status == SalesOrderStatus.DRAFT
+                ? SalesOrder.draft(soNumber, branchCode, request.note(), requestedBy, requestedByName,
+                now, request.requestedDeliveryDate(), requestLines)
+                : SalesOrder.request(soNumber, branchCode, request.note(), requestedBy, requestedByName,
+                now, request.requestedDeliveryDate(), requestLines);
+
+        try {
+            // 바로 INSERT를 실행해서 요청 번호 UNIQUE 위반을 이 자리에서 잡는다
+            salesOrderRepository.saveAndFlush(salesOrder);
+        } catch (DataIntegrityViolationException e) {
+            // 동시에 작성되어 같은 번호를 받은 경우 → DB UNIQUE 제약이 막음 → 409 (다시 요청하면 다음 번호를 받는다)
+            if (isSoNumberConflict(e)) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_NUMBER_CONFLICT);
+            }
+            throw e;
+        }
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 수정·제출·취소할 요청서 (지점 사용자는 자기 지점 요청서만, 다른 지점이면 없는 것과 같게 404)
+    private SalesOrder findForUpdate(String soNumber, AuthUser user) {
+        String scope = branchScope(user);
+        return salesOrderRepository.findForUpdateBySoNumber(soNumber)
+                .filter(order -> scope == null || scope.equals(order.getBranchCode()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
     }
 
     // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)
@@ -242,6 +322,29 @@ public class SalesOrderService {
         return requestLines;
     }
 
+    // 초안 수정 품목: 이미 있던 SKU는 처음 저장한 부품명·단위·단가, 새 SKU만 지금 Item 값 (수량·우선순위는 요청 값)
+    private List<RequestLine> toRevisedLines(SalesOrder salesOrder, List<SalesOrderLineRequest> lines) {
+        Map<String, SalesOrderLine> currentLines = salesOrder.getLines().stream()
+                .collect(Collectors.toMap(SalesOrderLine::getSku, Function.identity()));
+        List<String> newSkus = lines.stream()
+                .map(SalesOrderLineRequest::sku)
+                .filter(sku -> !currentLines.containsKey(sku))
+                .toList();
+        Map<String, ItemInfo> newItems = newSkus.isEmpty() ? Map.of() : itemClient.findBySkus(newSkus);
+
+        List<RequestLine> requestLines = new ArrayList<>();
+        for (SalesOrderLineRequest line : lines) {
+            SalesOrderLine current = currentLines.get(line.sku());
+            if (current != null) {
+                requestLines.add(new RequestLine(current.getSku(), current.getNameSnapshot(), current.getUnitSnapshot(),
+                        current.getUnitPriceSnapshot(), line.quantity(), line.priority()));
+            } else {
+                requestLines.add(toRequestLine(newItems.get(line.sku()), line));
+            }
+        }
+        return requestLines;
+    }
+
     // Item 부품 하나 → 작성 재료 (없으면 404, 거래 중단이면 409)
     private RequestLine toRequestLine(ItemInfo item, SalesOrderLineRequest line) {
         if (item == null) {
@@ -251,6 +354,14 @@ public class SalesOrderService {
             throw new BusinessException(ErrorCode.ITEM_INACTIVE);
         }
         return new RequestLine(item.sku(), item.name(), item.unit(), item.unitPrice(), line.quantity(), line.priority());
+    }
+
+    // 비고: 보내지 않으면(null) 그대로, 빈 문자열이면 지운다
+    private String toNote(String requested, String current) {
+        if (requested == null) {
+            return current;
+        }
+        return requested.isBlank() ? null : requested;
     }
 
     // 다음 요청 번호 (해당 연도 가장 큰 순번 + 1)

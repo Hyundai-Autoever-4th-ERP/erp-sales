@@ -7,7 +7,9 @@ import erp.sales.common.auth.Role;
 import erp.sales.common.response.ApiResult;
 import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.SalesOrderStatus;
+import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
+import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
@@ -26,12 +28,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -206,6 +203,39 @@ public interface SalesOrderApi {
             @Parameter(hidden = true) @CurrentUser AuthUser user,
             @Parameter(description = "요청 번호", example = "SO-2026-0001")
             @PathVariable("soNumber") String soNumber);
+
+    @Operation(summary = "지점 발주 요청서 임시저장")
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PostMapping("/drafts")
+    ResponseEntity<ApiResult<SalesOrderDetailResponse>> createDraft(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Valid @RequestBody SalesOrderCreateRequest request);
+
+    @Operation(summary = "지점 발주 요청서 초안 수정")
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PatchMapping("/{soNumber}")
+    ApiResult<SalesOrderDetailResponse> updateDraft(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderUpdateRequest request);
+
+    @Operation(summary = "지점 발주 요청서 제출")
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PostMapping("/{soNumber}/submit")
+    ApiResult<SalesOrderDetailResponse> submitSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber);
+
+    @Operation(summary = "지점 발주 요청서 취소")
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PostMapping("/{soNumber}/cancel")
+    ApiResult<SalesOrderDetailResponse> cancelSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @Valid @RequestBody SalesOrderCancelRequest request);
 
     // 요청 예시
     String CREATE_REQUEST = """

@@ -2,10 +2,12 @@ package erp.sales.salesorder;
 
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -40,6 +42,11 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     // 상세 조회: 품목을 한 번의 쿼리로 같이 가져온다 (LAZY라 따로 조회하면 쿼리가 2번 나간다)
     @EntityGraph(attributePaths = "lines")
     Optional<SalesOrder> findDetailBySoNumber(String soNumber);
+
+    // 수정·제출·취소용 조회: 읽는 순간 요청서 버전을 올려 두어, 같은 요청서를 동시에 바꾸면 늦게 커밋한 쪽이 409
+    // (품목만 바뀌고 헤더 값이 그대로여도 충돌을 감지하려고 버전을 강제로 올린다)
+    @Lock(LockModeType.OPTIMISTIC_FORCE_INCREMENT)
+    Optional<SalesOrder> findForUpdateBySoNumber(String soNumber);
 
     // 해당 연도 요청 번호 순번 중 가장 큰 값 (예: SO-2026-0007 → 7, 없으면 빈 값)
     // 문자열로 비교하면 "9999"가 "10000"보다 크게 잡히므로 뒤쪽 순번을 숫자로 바꿔 비교한다

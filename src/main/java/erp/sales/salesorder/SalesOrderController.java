@@ -4,8 +4,10 @@ import erp.sales.common.auth.AuthUser;
 import erp.sales.common.response.ApiResult;
 import erp.sales.common.response.PageResponse;
 import erp.sales.salesorder.docs.SalesOrderApi;
+import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
+import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderSummaryResponse;
@@ -56,5 +58,35 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ApiResult<SalesOrderKpiResponse> getKpi(AuthUser user, LocalDate from, LocalDate to) {
         return ApiResult.success(salesOrderService.getKpi(from, to, user));
+    }
+
+    // 임시저장 (SO-05) → 요청 지점·요청자는 로그인 사용자, 201 Created + Location 헤더 + 상세 응답
+    @Override
+    public ResponseEntity<ApiResult<SalesOrderDetailResponse>> createDraft(
+            AuthUser user, SalesOrderCreateRequest request) {
+        SalesOrderDetailResponse response = salesOrderService.createDraft(
+                request, user.tenancyCode(), user.employeeNumber(), user.name());
+        return ResponseEntity.created(URI.create("/api/v1/sales-orders/" + response.soNumber()))
+                .body(ApiResult.success(response));
+    }
+
+    // 초안 수정 (SO-05) → 자기 지점의 작성 중(DRAFT) 요청서만
+    @Override
+    public ApiResult<SalesOrderDetailResponse> updateDraft(
+            AuthUser user, String soNumber, SalesOrderUpdateRequest request) {
+        return ApiResult.success(salesOrderService.updateDraft(soNumber, request, user));
+    }
+
+    // 제출 → DRAFT에서 REQUESTED로
+    @Override
+    public ApiResult<SalesOrderDetailResponse> submitSalesOrder(AuthUser user, String soNumber) {
+        return ApiResult.success(salesOrderService.submitSalesOrder(soNumber, user));
+    }
+
+    // 취소 → 승인 전(DRAFT, REQUESTED) 요청서만, 사유 필수
+    @Override
+    public ApiResult<SalesOrderDetailResponse> cancelSalesOrder(
+            AuthUser user, String soNumber, SalesOrderCancelRequest request) {
+        return ApiResult.success(salesOrderService.cancelSalesOrder(soNumber, request.reason(), user));
     }
 }
