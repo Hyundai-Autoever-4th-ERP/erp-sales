@@ -6,10 +6,7 @@ import erp.sales.common.auth.RequireRoles;
 import erp.sales.common.auth.Role;
 import erp.sales.common.response.ApiResult;
 import erp.sales.salesorder.SalesOrderStatus;
-import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
-import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
-import erp.sales.salesorder.dto.request.SalesOrderSubmitRequest;
-import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
+import erp.sales.salesorder.dto.request.*;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderListResponse;
@@ -40,7 +37,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 // 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
-@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소 API")
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려 API")
 @RequestMapping("/api/v1/sales-orders")
 public interface SalesOrderApi {
 
@@ -370,7 +367,7 @@ public interface SalesOrderApi {
             **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF (자기 지점 요청서만)
 
             **동작 규칙**
-            - `DRAFT`(작성 중), `REQUESTED`(승인 대기)만 취소할 수 있습니다. 승인·거절된 뒤에는 취소할 수 없습니다.
+            - `DRAFT`(작성 중), `REQUESTED`(승인 대기)만 취소할 수 있습니다. 승인·반려된 뒤에는 취소할 수 없습니다.
             - 취소 사유는 필수입니다. (공백 불가, 200자 이하)
             - 취소자는 로그인 사용자, 취소 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
             - 승인 전이므로 재고에는 영향이 없습니다.
@@ -387,7 +384,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·거절 이후), 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
+    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·반려 이후), 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
@@ -405,6 +402,78 @@ public interface SalesOrderApi {
                             schema = @Schema(implementation = SalesOrderCancelRequest.class),
                             examples = @ExampleObject(value = CANCEL_REQUEST)))
             @Valid @RequestBody SalesOrderCancelRequest request);
+
+    @Operation(summary = "지점 발주 요청서 승인", description = """
+            승인 대기 요청서를 본사가 승인합니다. 상태가 `APPROVED`(승인, 출고 대기)가 됩니다.
+
+            **허용 역할**: HQ_MANAGER
+
+            **동작 규칙**
+            - `REQUESTED`(승인 대기)만 승인할 수 있습니다.
+            - 승인자는 로그인 사용자, 승인 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - 재고는 승인할 때 확인하거나 예약하지 않습니다. 출고할 때 본사 창고의 가용 재고를 확인합니다.
+            - 요청 본문은 없습니다. 승인 대기 요청서는 내용이 바뀌지 않으므로 `version`을 보내지 않습니다.
+            - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공합니다. 뒤 요청이 승인·반려면 `409 SALES_ORDER_INVALID_STATUS`, 승인 전 화면에서 보낸 지점 취소면 `409 CONCURRENT_MODIFICATION`입니다.
+            - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "승인 성공 (승인된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = APPROVE_RESPONSE)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 작성 중(`DRAFT`) 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "승인할 수 없는 상태 (이미 승인·반려·취소됨)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_INVALID_STATUS)))
+    @RequireRoles({Role.HQ_MANAGER})
+    @PostMapping("/{soNumber}/approve")
+    ApiResult<SalesOrderDetailResponse> approveSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber);
+
+    @Operation(summary = "지점 발주 요청서 반려", description = """
+            승인 대기 요청서를 본사가 반려합니다. 상태가 `REJECTED`(반려)가 됩니다.
+
+            **허용 역할**: HQ_MANAGER
+
+            **동작 규칙**
+            - `REQUESTED`(승인 대기)만 반려할 수 있습니다.
+            - 반려 사유는 필수입니다. (공백 불가, 200자 이하) 지점이 상세에서 사유를 확인합니다.
+            - 반려자는 로그인 사용자, 반려 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - 승인 전이므로 재고에는 영향이 없습니다.
+            - 승인 대기 요청서는 내용이 바뀌지 않으므로 `version`을 보내지 않습니다.
+            - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공합니다. 뒤 요청이 승인·반려면 `409 SALES_ORDER_INVALID_STATUS`, 승인 전 화면에서 보낸 지점 취소면 `409 CONCURRENT_MODIFICATION`입니다.
+            - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "반려 성공 (반려된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = REJECT_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "반려 사유가 없거나 비어 있음, 200자 초과",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 작성 중(`DRAFT`) 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "반려할 수 없는 상태 (이미 승인·반려·취소됨)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_INVALID_STATUS)))
+    @RequireRoles({Role.HQ_MANAGER})
+    @PostMapping("/{soNumber}/reject")
+    ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderRejectRequest.class),
+                            examples = @ExampleObject(value = REJECT_REQUEST)))
+            @Valid @RequestBody SalesOrderRejectRequest request);
 
     // 요청 예시
     String CREATE_REQUEST = """
@@ -439,6 +508,11 @@ public interface SalesOrderApi {
               "reason": "중복 요청으로 취소"
             }""";
 
+    String REJECT_REQUEST = """
+            {
+              "reason": "본사 재고 부족으로 다음 주에 다시 요청해 주세요"
+            }""";
+
     // 응답 예시
     String CREATE_RESPONSE = """
             {
@@ -459,6 +533,13 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "approvedBy": null,
+                "approvedByName": null,
+                "approvedAt": null,
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
                 "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -487,6 +568,13 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "approvedBy": null,
+                "approvedByName": null,
+                "approvedAt": null,
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
                 "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -515,7 +603,84 @@ public interface SalesOrderApi {
                 "cancelledByName": "이상철",
                 "cancelledAt": "2026-12-09T14:00:00",
                 "cancelReason": "중복 요청으로 취소",
+                "approvedBy": null,
+                "approvedByName": null,
+                "approvedAt": null,
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
                 "version": 2,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                ]
+              },
+              "error": null
+            }""";
+
+    String APPROVE_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "APPROVED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "approvedBy": "HQ002",
+                "approvedByName": "박철수",
+                "approvedAt": "2026-12-09T15:00:00",
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
+                "version": 1,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                ]
+              },
+              "error": null
+            }""";
+
+    String REJECT_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "REJECTED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "approvedBy": null,
+                "approvedByName": null,
+                "approvedAt": null,
+                "rejectedBy": "HQ002",
+                "rejectedByName": "박철수",
+                "rejectedAt": "2026-12-09T15:00:00",
+                "rejectReason": "본사 재고 부족으로 다음 주에 다시 요청해 주세요",
+                "version": 1,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }

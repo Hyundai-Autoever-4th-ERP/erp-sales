@@ -205,6 +205,24 @@ public class SalesOrderService {
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
+    // 승인: REQUESTED → APPROVED (승인자는 로그인 사용자, 승인 시각은 지금)
+    @Transactional
+    public SalesOrderDetailResponse approveSalesOrder(String soNumber, AuthUser user) {
+        SalesOrder salesOrder = findForReview(soNumber);
+        salesOrder.approve(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+        salesOrderRepository.flush();
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
+    // 반려: REQUESTED → REJECTED (반려자는 로그인 사용자, 반려 시각은 지금, 사유는 요청에서)
+    @Transactional
+    public SalesOrderDetailResponse rejectSalesOrder(String soNumber, String reason, AuthUser user) {
+        SalesOrder salesOrder = findForReview(soNumber);
+        salesOrder.reject(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), reason);
+        salesOrderRepository.flush();
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
     // 작성·임시저장 공통: 검사 → 부품 스냅샷 → 저장 (요청 번호가 겹치면 409)
     private SalesOrderDetailResponse create(SalesOrderStatus status, SalesOrderCreateRequest request, AuthUser user) {
         // 요청 지점: 지점 코드가 없는 지점 계정이면 403 (빈 지점 코드로 저장되지 않게, 검사·부품 조회 전에)
@@ -254,6 +272,15 @@ public class SalesOrderService {
         }
         entityManager.lock(salesOrder, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
         return salesOrder;
+    }
+
+    // 승인·반려할 요청서 (본사 전용이라 지점 범위는 보지 않고, 임시저장은 본사에 없는 것과 같게 404)
+    // 행을 잠가서 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 앞 요청이 끝날 때까지 기다리게 한다
+    // REQUESTED 요청서는 내용이 바뀌지 않으므로 화면의 버전은 비교하지 않는다
+    private SalesOrder findForReview(String soNumber) {
+        return salesOrderRepository.findForUpdateBySoNumber(soNumber)
+                .filter(order -> order.getStatus() != SalesOrderStatus.DRAFT)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
     }
 
     // 조회 범위: 지점 사용자는 자기 지점 코드, 본사·관리자는 null(전체)

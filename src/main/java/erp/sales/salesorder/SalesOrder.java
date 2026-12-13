@@ -78,7 +78,24 @@ public class SalesOrder {
 
     private String cancelReason;
 
-    // 버전 (낙관적 락): 승인·거절·출고가 동시에 들어와도 하나만 성공한다
+    // 승인자 사번, 승인 시점 이름, 승인 시각 (승인 전에는 null)
+    private String approvedBy;
+
+    private String approvedByName;
+
+    private LocalDateTime approvedAt;
+
+    // 반려자 사번, 반려 시점 이름, 반려 시각, 반려 사유 (반려 전에는 null)
+    private String rejectedBy;
+
+    private String rejectedByName;
+
+    private LocalDateTime rejectedAt;
+
+    private String rejectReason;
+
+    // 비관적 락(행 잠금)으로 동시 요청을 제약
+    // 낙관적 락(버전)으로 오래된 화면에서 제출(갱신 손실)을 막음
     @Version
     private Long version;
 
@@ -170,6 +187,28 @@ public class SalesOrder {
         this.cancelledByName = cancelledByName;
         this.cancelledAt = cancelledAt;
         this.cancelReason = cancelReason;
+    }
+
+    // 승인: 승인 대기(REQUESTED) → 승인(APPROVED). 재고는 승인할 때가 아니라 출고할 때 확인한다
+    public void approve(String approvedBy, String approvedByName, LocalDateTime approvedAt) {
+        requireStatus(SalesOrderStatus.REQUESTED);
+        this.status = SalesOrderStatus.APPROVED;
+        this.approvedBy = approvedBy;
+        this.approvedByName = approvedByName;
+        this.approvedAt = approvedAt;
+    }
+
+    // 반려: 승인 대기(REQUESTED) → 반려(REJECTED), 반려 사유는 반드시 남긴다
+    public void reject(String rejectedBy, String rejectedByName, LocalDateTime rejectedAt, String rejectReason) {
+        if (rejectReason == null || rejectReason.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        requireStatus(SalesOrderStatus.REQUESTED);
+        this.status = SalesOrderStatus.REJECTED;
+        this.rejectedBy = rejectedBy;
+        this.rejectedByName = rejectedByName;
+        this.rejectedAt = rejectedAt;
+        this.rejectReason = rejectReason;
     }
 
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다

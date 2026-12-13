@@ -49,7 +49,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     @EntityGraph(attributePaths = "lines")
     Optional<SalesOrder> findDetailBySoNumber(String soNumber);
 
-    // 수정·제출·취소용 조회: 행을 잠가(SELECT ... FOR UPDATE) 같은 요청서를 동시에 바꾸는 요청은 앞 요청이 끝날 때까지 기다린다
+    // 수정·제출·취소·승인·반려용 조회: 행을 잠가(SELECT ... FOR UPDATE) 같은 요청서를 동시에 바꾸는 요청은 앞 요청이 끝날 때까지 기다린다
     // 화면을 열 때 받은 버전과의 비교·버전 올리기는 서비스가 한다
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<SalesOrder> findForUpdateBySoNumber(String soNumber);

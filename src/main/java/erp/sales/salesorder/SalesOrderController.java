@@ -3,11 +3,7 @@ package erp.sales.salesorder;
 import erp.sales.common.auth.AuthUser;
 import erp.sales.common.response.ApiResult;
 import erp.sales.salesorder.docs.SalesOrderApi;
-import erp.sales.salesorder.dto.request.SalesOrderCancelRequest;
-import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
-import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
-import erp.sales.salesorder.dto.request.SalesOrderSubmitRequest;
-import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
+import erp.sales.salesorder.dto.request.*;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
 import erp.sales.salesorder.dto.response.SalesOrderKpiResponse;
 import erp.sales.salesorder.dto.response.SalesOrderListResponse;
@@ -87,5 +83,18 @@ public class SalesOrderController implements SalesOrderApi {
     public ApiResult<SalesOrderDetailResponse> cancelSalesOrder(
             AuthUser user, String soNumber, SalesOrderCancelRequest request) {
         return ApiResult.success(salesOrderService.cancelSalesOrder(soNumber, request.version(), request.reason(), user));
+    }
+
+    // 승인 → 본사 매니저만, 승인 대기(REQUESTED) 요청서만
+    @Override
+    public ApiResult<SalesOrderDetailResponse> approveSalesOrder(AuthUser user, String soNumber) {
+        return ApiResult.success(salesOrderService.approveSalesOrder(soNumber, user));
+    }
+
+    // 반려 → 본사 매니저만, 승인 대기(REQUESTED) 요청서만, 사유 필수
+    @Override
+    public ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
+            AuthUser user, String soNumber, SalesOrderRejectRequest request) {
+        return ApiResult.success(salesOrderService.rejectSalesOrder(soNumber, request.reason(), user));
     }
 }
