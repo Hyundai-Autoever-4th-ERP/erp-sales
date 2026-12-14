@@ -1,5 +1,21 @@
 # ERP Sales
 
+## 지점 주문과 본사 처리
+
+기본 경로는 `/api/v1/sales-orders`입니다. 주문 상세와 후속 작업에는 응답으로 받은 주문번호(`soNumber`)를 사용합니다.
+
+| 작업 | 기본 경로 뒤에 붙이는 경로 | 메서드 |
+| --- | --- | --- |
+| 주문 작성 · 임시 저장 | 기본 경로 · `/drafts` | POST |
+| 목록 · 집계 · 상세 | 기본 경로 · `/summary` · `/{soNumber}` | GET |
+| 수정 | `/{soNumber}` | PATCH |
+| 제출 · 취소 | `/{soNumber}/submit` · `/{soNumber}/cancel` | POST |
+| 본사 승인 · 반려 | `/{soNumber}/approve` · `/{soNumber}/reject` | POST |
+
+승인·반려 후 상세를 다시 조회해 주문 상태를 확인합니다. 재고 예약 여부는 Inventory의 예약 결과로 별도 확인합니다. 개발 서버에서 시연하기 전에는 아래 OpenAPI 명세에서 해당 경로와 메서드가 배포됐는지 확인하세요.
+
+[개발 서버 명세](https://cog-erp.duckdns.org/docs/sales) · [통합 Swagger](https://cog-erp.duckdns.org/swagger-ui/index.html)
+
 ## 로컬 실행
 
 JDK 25와 Docker가 필요합니다. 클론한 저장소에서 커밋 훅을 한 번 설정하세요.
