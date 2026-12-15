@@ -18,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -55,11 +56,15 @@ class SalesOrderServiceTest {
     @Mock
     EntityManager entityManager;
 
+    @Mock
+    PlatformTransactionManager transactionManager;
+
     SalesOrderService salesOrderService;
 
     @BeforeEach
     void setUp() {
-        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, inventoryClient, CLOCK, entityManager);
+        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, inventoryClient, CLOCK, entityManager,
+                transactionManager);
         given(itemClient.findBySkus(anyCollection())).willReturn(Map.of("OIL-FLT-001",
                 new ItemInfo("OIL-FLT-001", "오일필터", "EA", new BigDecimal("3200"), true)));
         given(salesOrderRepository.findMaxSoSequence(anyString(), anyInt())).willReturn(Optional.empty());

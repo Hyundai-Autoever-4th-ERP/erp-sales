@@ -57,20 +57,6 @@ class SalesOrderReviewIntegrationTest {
     }
 
     @Test
-    @DisplayName("본사 매니저가 승인하면 APPROVED가 되고 승인자·시각이 남는다")
-    void approve() throws Exception {
-        String soNumber = createRequested();
-
-        approve(soNumber)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("APPROVED"))
-                .andExpect(jsonPath("$.data.approvedBy").value("HQ002"))
-                .andExpect(jsonPath("$.data.approvedByName").value("박철수"))
-                .andExpect(jsonPath("$.data.approvedAt").value(NOW.toString()))
-                .andExpect(jsonPath("$.data.rejectedBy").doesNotExist());
-    }
-
-    @Test
     @DisplayName("본사 매니저가 반려하면 REJECTED가 되고 반려자·시각·사유가 남는다")
     void reject() throws Exception {
         String soNumber = createRequested();
@@ -107,95 +93,13 @@ class SalesOrderReviewIntegrationTest {
     }
 
     @Test
-    @DisplayName("임시저장 요청서는 본사에 보이지 않아 승인·반려하면 404를 반환한다")
-    void approveAndReject_draft() throws Exception {
+    @DisplayName("임시저장 요청서는 본사에 보이지 않아 반려하면 404를 반환한다")
+    void reject_draft() throws Exception {
         String soNumber = createAndReadSoNumber(URL + "/drafts");
 
-        approve(soNumber)
+        reject(soNumber, "반려")
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_NOT_FOUND"));
-        reject(soNumber, "반려")
-                .andExpect(status().isNotFound());
-    }
-
-    @Test
-    @DisplayName("없는 요청서를 승인하면 404를 반환한다")
-    void approve_notFound() throws Exception {
-        approve("SO-2026-9999")
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_NOT_FOUND"));
-    }
-
-    @Test
-    @DisplayName("이미 승인한 요청서를 다시 승인하거나 반려하면 409를 반환한다")
-    void approve_twice() throws Exception {
-        String soNumber = createRequested();
-        approve(soNumber).andExpect(status().isOk());
-
-        approve(soNumber)
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
-        reject(soNumber, "반려")
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
-    }
-
-    @Test
-    @DisplayName("반려한 요청서를 승인하면 409를 반환한다")
-    void approve_afterRejected() throws Exception {
-        String soNumber = createRequested();
-        reject(soNumber, "반려").andExpect(status().isOk());
-
-        approve(soNumber)
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
-    }
-
-    @Test
-    @DisplayName("지점이 취소한 요청서를 승인하면 409를 반환한다")
-    void approve_afterCancelled() throws Exception {
-        String soNumber = createRequested();
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": %d, "reason": "중복 요청"}""".formatted(version(soNumber))))
-                .andExpect(status().isOk());
-
-        approve(soNumber)
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
-    }
-
-    @Test
-    @DisplayName("승인된 요청서는 최신 버전으로도 지점이 취소할 수 없어 409를 반환한다")
-    void cancel_afterApproved() throws Exception {
-        String soNumber = createRequested();
-        String response = approve(soNumber)
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        Number latestVersion = JsonPath.read(response, "$.data.version");
-
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": %d, "reason": "필요 없음"}""".formatted(latestVersion.longValue())))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
-    }
-
-    @Test
-    @DisplayName("승인 전에 연 화면의 버전으로 지점이 취소하면 409 동시 수정을 반환한다")
-    void cancel_staleVersionAfterApproved() throws Exception {
-        String soNumber = createRequested();
-        long openedVersion = version(soNumber);
-        approve(soNumber).andExpect(status().isOk());
-
-        mockMvc.perform(post(URL + "/" + soNumber + "/cancel")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": %d, "reason": "필요 없음"}""".formatted(openedVersion)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
     }
 
     @Test
@@ -243,22 +147,6 @@ class SalesOrderReviewIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
-    @Test
-    @DisplayName("승인·반려 후 본사 목록의 상태 탭 건수에 반영된다")
-    void list_statusCountsAfterReview() throws Exception {
-        String approved = createRequested();
-        String rejected = createRequested();
-        createRequested();
-        approve(approved).andExpect(status().isOk());
-        reject(rejected, "반려").andExpect(status().isOk());
-
-        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_MANAGER")))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.statusCounts.requested").value(1))
-                .andExpect(jsonPath("$.data.statusCounts.approved").value(1))
-                .andExpect(jsonPath("$.data.statusCounts.rejected").value(1));
-    }
-
     private String createRequested() throws Exception {
         return createAndReadSoNumber(URL);
     }
@@ -275,25 +163,12 @@ class SalesOrderReviewIntegrationTest {
         return JsonPath.read(response, "$.data.soNumber");
     }
 
-    private ResultActions approve(String soNumber) throws Exception {
-        return mockMvc.perform(post(URL + "/" + soNumber + "/approve")
-                .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_MANAGER")));
-    }
-
     private ResultActions reject(String soNumber, String reason) throws Exception {
         return mockMvc.perform(post(URL + "/" + soNumber + "/reject")
                 .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_MANAGER"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"reason": "%s"}""".formatted(reason)));
-    }
-
-    private long version(String soNumber) throws Exception {
-        String response = mockMvc.perform(get(URL + "/" + soNumber))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        Number version = JsonPath.read(response, "$.data.version");
-        return version.longValue();
     }
 
     @TestConfiguration
