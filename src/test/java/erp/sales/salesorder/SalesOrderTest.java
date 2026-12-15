@@ -479,6 +479,46 @@ class SalesOrderTest {
         assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
     }
 
+    @Test
+    @DisplayName("승인된 요청서를 출고하면 SHIPPED가 되고 출고 정보가 남는다")
+    void ship() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        LocalDateTime shippedAt = NOW.plusDays(1);
+
+        salesOrder.ship("HQ003", "최민수", shippedAt);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+        assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
+        assertThat(salesOrder.getShippedByName()).isEqualTo("최민수");
+        assertThat(salesOrder.getShippedAt()).isEqualTo(shippedAt);
+        assertThat(salesOrder.getReservationId()).isEqualTo(7L);
+    }
+
+    @Test
+    @DisplayName("승인 대기·승인 처리 중·이미 출고된 요청서는 출고할 수 없다")
+    void ship_notApproved() {
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder approving = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        approving.startApproving("WH-HQ-001");
+        SalesOrder shipped = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        shipped.ship("HQ003", "최민수", NOW);
+
+        for (SalesOrder salesOrder : List.of(requested, approving, shipped)) {
+            SalesOrderStatus before = salesOrder.getStatus();
+            assertError(() -> salesOrder.ship("HQ003", "최민수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertThat(salesOrder.getStatus()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    @DisplayName("출고된 요청서는 지점이 취소할 수 없다")
+    void cancel_afterShipped() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.ship("HQ003", "최민수", NOW);
+
+        assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
+    }
+
     private SalesOrder request(List<RequestLine> lines) {
         return request(TODAY.plusDays(7), lines);
     }

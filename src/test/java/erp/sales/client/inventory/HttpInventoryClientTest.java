@@ -39,6 +39,10 @@ class HttpInventoryClientTest {
     AtomicInteger reservationStatus = new AtomicInteger(201);
     AtomicReference<String> reservationBody = new AtomicReference<>("");
     AtomicReference<String> receivedReservation = new AtomicReference<>();
+    AtomicInteger confirmStatus = new AtomicInteger(200);
+    AtomicReference<String> confirmBody = new AtomicReference<>("");
+    AtomicReference<String> receivedConfirmPath = new AtomicReference<>();
+    AtomicReference<String> receivedConfirm = new AtomicReference<>();
 
     @BeforeEach
     void setUp() throws IOException {
@@ -47,7 +51,14 @@ class HttpInventoryClientTest {
             respond(exchange, warehouseStatus.get(), warehouseBody.get());
         });
         server.createContext("/internal/inventory/reservations", exchange -> {
-            receivedReservation.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            if (exchange.getRequestURI().getPath().endsWith("/confirm")) {
+                receivedConfirmPath.set(exchange.getRequestURI().getPath());
+                receivedConfirm.set(body);
+                respond(exchange, confirmStatus.get(), confirmBody.get());
+                return;
+            }
+            receivedReservation.set(body);
             respond(exchange, reservationStatus.get(), reservationBody.get());
         });
         server.start();
@@ -162,6 +173,47 @@ class HttpInventoryClientTest {
                 List.of(new ReservationItem("OIL-FLT-001", 3))))
                 .isInstanceOf(BusinessException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("예약 확정 200이면 성공으로 보고 예약 ID 경로로 출고자 사번을 보낸다")
+    void confirmReservation() {
+        confirmBody.set(reservationResponse(7L));
+
+        inventoryClient.confirmReservation(7L, "HQ002");
+
+        assertThat(receivedConfirmPath.get()).isEqualTo("/internal/inventory/reservations/7/confirm");
+        assertThat(receivedConfirm.get()).isEqualTo("{\"performedBy\":\"HQ002\"}");
+    }
+
+    @Test
+    @DisplayName("예약 없음(404), 해제된 예약·이미 쓰인 번호(409)는 409")
+    void confirmReservation_invalidReservation() {
+        List<Integer> statuses = List.of(404, 409, 409);
+        List<String> codes = List.of("RESERVATION_NOT_FOUND", "INVALID_RESERVATION_STATUS", "REFERENCE_NO_CONFLICT");
+        for (int i = 0; i < statuses.size(); i++) {
+            confirmStatus.set(statuses.get(i));
+            confirmBody.set(errorResponse(codes.get(i)));
+
+            assertThatThrownBy(() -> inventoryClient.confirmReservation(7L, "HQ002"))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+        }
+    }
+
+    @Test
+    @DisplayName("200이 아닌 그 밖의 응답(201, 경로 없는 404, 500)은 결과를 모르는 것으로 보고 503")
+    void confirmReservation_unknownResult() {
+        List<Integer> statuses = List.of(201, 404, 500);
+        List<String> bodies = List.of(reservationResponse(7L), "", "");
+        for (int i = 0; i < statuses.size(); i++) {
+            confirmStatus.set(statuses.get(i));
+            confirmBody.set(bodies.get(i));
+
+            assertThatThrownBy(() -> inventoryClient.confirmReservation(7L, "HQ002"))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
     }
 
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {

@@ -97,4 +97,11 @@ public class SalesOrderController implements SalesOrderApi {
             AuthUser user, String soNumber, SalesOrderRejectRequest request) {
         return ApiResult.success(salesOrderService.rejectSalesOrder(soNumber, request.reason(), user));
     }
+
+    // 출고 → 본사 직원만, 승인(APPROVED) 요청서만, 본사 창고 재고 차감
+    @Override
+    public ApiResult<SalesOrderDetailResponse> shipSalesOrder(
+            AuthUser user, String soNumber, SalesOrderShipRequest request) {
+        return ApiResult.success(salesOrderService.shipSalesOrder(soNumber, request.version(), user));
+    }
 }

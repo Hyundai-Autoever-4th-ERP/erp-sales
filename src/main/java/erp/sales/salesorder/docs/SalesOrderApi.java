@@ -475,6 +475,53 @@ public interface SalesOrderApi {
                             examples = @ExampleObject(value = REJECT_REQUEST)))
             @Valid @RequestBody SalesOrderRejectRequest request);
 
+    @Operation(summary = "지점 발주 요청서 출고", description = """
+            승인된 요청서를 본사 창고에서 출고합니다. 상태가 `SHIPPED`(배송 중)가 됩니다.
+
+            **허용 역할**: HQ_STAFF
+
+            **동작 규칙**
+            - `APPROVED`(승인, 출고 대기)만 출고할 수 있습니다.
+            - 승인할 때 잡아 둔 재고 예약을 확정해 본사 창고 재고를 실제로 뺍니다. 지점 창고 재고는 도착 확인 때 늘어납니다.
+            - 출고자는 로그인 사용자, 출고 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 먼저 출고했으면 `409 CONCURRENT_MODIFICATION`입니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 다시 출고해도 재고는 한 번만 빠집니다.
+            - 재고 예약이 없거나 해제된 요청서는 `409 SALES_ORDER_RESERVATION_INVALID`입니다. (재고 예약 도입 전에 승인된 요청서 포함)
+            - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "출고 성공 (출고된 요청서 상세 반환)", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "400", description = "`version` 누락",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 작성 중(`DRAFT`) 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "출고할 수 없는 상태, 화면을 연 뒤 다른 직원이 먼저 처리함 (`version` 불일치), 재고 예약이 없거나 해제됨",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "출고 대기가 아님", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION),
+                            @ExampleObject(name = "재고 예약 없음", value = SALES_ORDER_RESERVATION_INVALID)
+                    }))
+    @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `APPROVED`로 남음, 다시 출고)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
+    @RequireRoles({Role.HQ_STAFF})
+    @PostMapping("/{soNumber}/ship")
+    ApiResult<SalesOrderDetailResponse> shipSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderShipRequest.class),
+                            examples = @ExampleObject(value = SHIP_REQUEST)))
+            @Valid @RequestBody SalesOrderShipRequest request);
+
     // 요청 예시
     String CREATE_REQUEST = """
             {
@@ -511,6 +558,11 @@ public interface SalesOrderApi {
     String REJECT_REQUEST = """
             {
               "reason": "본사 재고 부족으로 다음 주에 다시 요청해 주세요"
+            }""";
+
+    String SHIP_REQUEST = """
+            {
+              "version": 3
             }""";
 
     // 응답 예시
@@ -818,6 +870,26 @@ public interface SalesOrderApi {
               "error": {
                 "code": "ITEM_SERVICE_UNAVAILABLE",
                 "message": "부품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_RESERVATION_INVALID = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_RESERVATION_INVALID",
+                "message": "재고 예약을 찾을 수 없거나 해제되어 출고할 수 없습니다. 관리자에게 문의해 주세요."
+              }
+            }""";
+
+    String INVENTORY_SERVICE_UNAVAILABLE = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "INVENTORY_SERVICE_UNAVAILABLE",
+                "message": "재고 처리 결과를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."
               }
             }""";
 }

@@ -91,6 +91,13 @@ public class SalesOrder {
     // Inventory 재고 예약 ID (예약이 끝나 승인되면 채운다, 승인 전에는 null)
     private Long reservationId;
 
+    // 출고자 사번, 출고 시점 이름, 출고 시각 (출고 전에는 null)
+    private String shippedBy;
+
+    private String shippedByName;
+
+    private LocalDateTime shippedAt;
+
     // 반려자 사번, 반려 시점 이름, 반려 시각, 반려 사유 (반려 전에는 null)
     private String rejectedBy;
 
@@ -243,6 +250,15 @@ public class SalesOrder {
         this.rejectedByName = rejectedByName;
         this.rejectedAt = rejectedAt;
         this.rejectReason = rejectReason;
+    }
+
+    // 출고: 승인(APPROVED) → 출고(SHIPPED, 배송 중), 출고자·출고 시각을 남긴다
+    public void ship(String shippedBy, String shippedByName, LocalDateTime shippedAt) {
+        requireStatus(SalesOrderStatus.APPROVED);
+        this.status = SalesOrderStatus.SHIPPED;
+        this.shippedBy = shippedBy;
+        this.shippedByName = shippedByName;
+        this.shippedAt = shippedAt;
     }
 
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다

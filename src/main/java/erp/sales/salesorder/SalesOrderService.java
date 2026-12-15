@@ -284,6 +284,32 @@ public class SalesOrderService {
         });
     }
 
+    // 출고: APPROVED → SHIPPED (출고자는 로그인 사용자, 출고 시각은 지금)
+    // 승인할 때 잡은 재고 예약을 Inventory에서 확정해 본사 창고 재고를 실제로 뺀다
+    // 출고 대기에서는 출고 말고 갈 상태가 없고 확정은 다시 요청해도 한 번만 빠지므로, 중간 상태 없이 한 트랜잭션으로 처리한다
+    // (확정 응답을 못 받거나 확정 뒤 저장이 실패하면 APPROVED로 남고, 다시 출고하면 된다)
+    @Transactional
+    public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, AuthUser user) {
+        SalesOrder salesOrder = findForReview(soNumber);
+        if (!salesOrder.getVersion().equals(version)) {
+            throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+        }
+
+        // Inventory를 부르기 전에 상태와 예약부터 확인한다
+        // (재고 예약을 도입하기 전에 승인된 요청서는 예약 ID가 없어 출고할 수 없다)
+        if (salesOrder.getStatus() != SalesOrderStatus.APPROVED) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        if (salesOrder.getReservationId() == null) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+        }
+
+        inventoryClient.confirmReservation(salesOrder.getReservationId(), user.employeeNumber());
+        salesOrder.ship(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+        salesOrderRepository.flush();
+        return SalesOrderDetailResponse.from(salesOrder);
+    }
+
     // 반려: REQUESTED → REJECTED (반려자는 로그인 사용자, 반려 시각은 지금, 사유는 요청에서)
     @Transactional
     public SalesOrderDetailResponse rejectSalesOrder(String soNumber, String reason, AuthUser user) {

@@ -11,4 +11,8 @@ public interface InventoryClient {
     // 재고 예약: 본사 창고의 가용 재고를 품목별로 잡아 두고 예약 ID를 돌려준다
     // 같은 referenceNo로 다시 요청하면 Inventory가 다시 예약하지 않고 처음 예약을 돌려준다 (재시도해도 안전)
     Long reserve(String referenceNo, String warehouseCode, String performedBy, List<ReservationItem> items);
+
+    // 예약 확정: 승인할 때 잡아 둔 수량만큼 본사 창고 재고를 실제로 뺀다 (출고)
+    // 이미 확정된 예약이면 Inventory가 다시 빼지 않고 성공을 돌려준다 (재시도해도 안전)
+    void confirmReservation(Long reservationId, String performedBy);
 }

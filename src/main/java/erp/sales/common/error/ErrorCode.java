@@ -33,6 +33,7 @@ public enum ErrorCode {
     INVENTORY_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "재고 처리 결과를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."),
     INVALID_SUPPLY_WAREHOUSE(HttpStatus.CONFLICT, "지점 창고나 공급 본사 창고가 사용 중이 아니어서 처리할 수 없습니다."),
     SALES_ORDER_INSUFFICIENT_STOCK(HttpStatus.CONFLICT, "본사 창고의 가용 재고가 부족합니다."),
+    SALES_ORDER_RESERVATION_INVALID(HttpStatus.CONFLICT, "재고 예약을 찾을 수 없거나 해제되어 출고할 수 없습니다. 관리자에게 문의해 주세요."),
 
     // 발주 요청서
     SALES_ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "발주 요청서를 찾을 수 없습니다."),

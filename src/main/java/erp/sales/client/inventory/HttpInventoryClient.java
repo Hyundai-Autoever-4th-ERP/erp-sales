@@ -24,7 +24,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-// Inventory 서비스의 창고 조회, 재고 예약 API 호출
+// Inventory 서비스의 창고 조회, 재고 예약·확정 API 호출
 // local·test 프로필에서는 FixedInventoryClient를 쓴다
 @Component
 @Profile("!local & !test")
@@ -37,6 +37,9 @@ public class HttpInventoryClient implements InventoryClient {
     // Inventory가 거절할 때 쓰는 에러 코드
     private static final String INSUFFICIENT_STOCK = "INSUFFICIENT_STOCK";
     private static final String INVALID_OUTBOUND_WAREHOUSE = "INVALID_OUTBOUND_WAREHOUSE";
+    private static final String RESERVATION_NOT_FOUND = "RESERVATION_NOT_FOUND";
+    private static final String INVALID_RESERVATION_STATUS = "INVALID_RESERVATION_STATUS";
+    private static final String REFERENCE_NO_CONFLICT = "REFERENCE_NO_CONFLICT";
 
     private final RestClient restClient;
 
@@ -95,6 +98,32 @@ public class HttpInventoryClient implements InventoryClient {
         }
     }
 
+    // POST /internal/inventory/reservations/{reservationId}/confirm (200 확정 성공 또는 이미 확정된 예약 → 성공)
+    // 예약 없음(404)·해제된 예약이나 이미 즉시 출고로 쓰인 번호(409)는 409, 그 밖의 응답·타임아웃·연결 실패는 503
+    @Override
+    public void confirmReservation(Long reservationId, String performedBy) {
+        try {
+            restClient.post()
+                    .uri("/internal/inventory/reservations/{reservationId}/confirm", reservationId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new ConfirmRequest(performedBy))
+                    .retrieve()
+                    .onStatus(status -> status.value() != 200, (request, errorResponse) -> {
+                        String body = new String(errorResponse.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                        int statusCode = errorResponse.getStatusCode().value();
+                        if ((statusCode == 404 && body.contains(RESERVATION_NOT_FOUND))
+                                || (statusCode == 409 && (body.contains(INVALID_RESERVATION_STATUS)
+                                || body.contains(REFERENCE_NO_CONFLICT)))) {
+                            throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+                        }
+                        throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+                    })
+                    .toBodilessEntity();
+        } catch (RestClientException e) {
+            throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+    }
+
     // 창고 목록 조회 (200만 성공, 그 밖의 응답·타임아웃·연결 실패는 503)
     private List<WarehouseRow> fetchWarehouses() {
         try {
@@ -130,6 +159,10 @@ public class HttpInventoryClient implements InventoryClient {
 
     // Inventory 예약 요청 본문
     record ReservationRequest(String referenceNo, String warehouseCode, String performedBy, List<ReservationItem> items) {
+    }
+
+    // Inventory 예약 확정 요청 본문
+    record ConfirmRequest(String performedBy) {
     }
 
     // Inventory 응답에서 필요한 필드만 읽는다 ({success, data, error})
