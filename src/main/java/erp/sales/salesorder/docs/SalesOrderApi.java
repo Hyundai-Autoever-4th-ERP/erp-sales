@@ -37,7 +37,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 // 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
-@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려 API")
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려·출고 API")
 @RequestMapping("/api/v1/sales-orders")
 public interface SalesOrderApi {
 
@@ -109,11 +109,11 @@ public interface SalesOrderApi {
             - 본사·관리자는 전체 지점을 조회하고, `branchCode`로 한 지점만 거를 수 있습니다.
             - 모든 검색 조건은 선택입니다. 여러 개를 보내면 모두 만족하는 요청서만 조회합니다.
             - `status`는 여러 개를 보낼 수 있습니다. 예: `status=REQUESTED&status=APPROVED&status=SHIPPED`(진행 중)
-            - `status`를 생략하면 **승인 대기·출고 대기·배송 중·도착**만 조회합니다. 거절(`REJECTED`)·작성 중(`DRAFT`)·취소(`CANCELLED`)는 직접 골랐을 때만 조회합니다.
+            - `status`를 생략하면 **승인 대기·승인 처리 중·출고 대기·배송 중·도착**만 조회합니다. 거절(`REJECTED`)·작성 중(`DRAFT`)·취소(`CANCELLED`)는 직접 골랐을 때만 조회합니다.
             - 작성 중(`DRAFT`) 요청서는 **지점 사용자에게만** 보입니다. 본사·관리자는 `status=DRAFT`로 골라도 나오지 않습니다.
             - `from`, `to`는 요청일 기준이며 **둘 다 보내거나 둘 다 생략**합니다. 두 날짜를 포함하고, 최대 365일입니다.
               둘 다 생략하면 **최근 90일**(오늘 포함)입니다.
-            - `delayed=true`는 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은(승인 대기·출고 대기·배송 중) 요청서만 조회합니다.
+            - `delayed=true`는 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은(승인 대기·승인 처리 중·출고 대기·배송 중) 요청서만 조회합니다.
             - `keyword`는 요청 번호, 지점 코드, 품목의 SKU·부품명 일부로 검색합니다. 대소문자를 구분하지 않고 앞뒤 공백은 무시합니다.
             - 기본값은 한 페이지 20개, 요청일 최신순입니다. `page`는 **0부터** 시작하고, `size`는 10·20·50만 가능합니다.
             - 정렬(`sort`)은 `requestedAt`, `requestedDeliveryDate`, `totalQuantity`, `totalAmount`만 가능합니다. 예: `sort=totalAmount,desc`
@@ -164,6 +164,7 @@ public interface SalesOrderApi {
             - 기간 외의 목록 검색 조건(상태·지점·검색어)은 적용하지 않습니다.
             - `activeTotal`: 작성 중·거절·취소를 뺀 전체 (상태를 고르지 않은 목록의 건수, 목록 `statusCounts.all`과 같음)
             - `requested`: 승인 대기, `approved`: 출고 대기, `shipped`: 배송 중(지점 화면의 도착 대기)
+            - 승인 처리 중(`APPROVING`)은 따로 세지 않고 `activeTotal`과 `delayed`에만 포함합니다. 목록의 `statusCounts.approving`으로 확인합니다.
             - `delayed`: 도착 희망일이 오늘(한국 시간) 이전인데 아직 도착하지 않은 요청서 (`delayed=true` 목록의 건수와 같음)
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
@@ -368,6 +369,7 @@ public interface SalesOrderApi {
 
             **동작 규칙**
             - `DRAFT`(작성 중), `REQUESTED`(승인 대기)만 취소할 수 있습니다. 승인·반려된 뒤에는 취소할 수 없습니다.
+            - 본사가 승인하는 중(`APPROVING`, 재고 예약 결과를 기다리는 중)이면 재고가 이미 잡혔을 수 있어 `409 SALES_ORDER_APPROVING`입니다.
             - 취소 사유는 필수입니다. (공백 불가, 200자 이하)
             - 취소자는 로그인 사용자, 취소 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
             - 승인 전이므로 재고에는 영향이 없습니다.
@@ -384,11 +386,12 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·반려 이후), 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
+    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (이미 취소됨, 승인·반려 이후), 본사 승인 처리 중, 또는 화면을 연 뒤 다른 직원이 먼저 수정함 (`version` 불일치)",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
                             @ExampleObject(name = "취소할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "승인 처리 중", value = SALES_ORDER_APPROVING),
                             @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
                     }))
     @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
@@ -404,14 +407,16 @@ public interface SalesOrderApi {
             @Valid @RequestBody SalesOrderCancelRequest request);
 
     @Operation(summary = "지점 발주 요청서 승인", description = """
-            승인 대기 요청서를 본사가 승인합니다. 상태가 `APPROVED`(승인, 출고 대기)가 됩니다.
+            승인 대기 요청서를 본사가 승인하고, 본사 창고 재고를 예약합니다. 상태가 `APPROVED`(승인, 출고 대기)가 됩니다.
 
             **허용 역할**: HQ_MANAGER
 
             **동작 규칙**
-            - `REQUESTED`(승인 대기)만 승인할 수 있습니다.
-            - 승인자는 로그인 사용자, 승인 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
-            - 재고는 승인할 때 확인하거나 예약하지 않습니다. 출고할 때 본사 창고의 가용 재고를 확인합니다.
+            - `REQUESTED`(승인 대기)와 `APPROVING`(승인 처리 중)만 승인할 수 있습니다.
+            - 요청 지점의 공급 본사 창고에서 품목별 수량만큼 재고를 **예약**합니다. 예약한 재고는 다른 요청서가 가져갈 수 없고, 출고할 때 실제로 빠집니다.
+            - 가용 재고가 부족하면 `409 SALES_ORDER_INSUFFICIENT_STOCK`, 지점이나 공급 창고가 사용 중이 아니면 `409 INVALID_SUPPLY_WAREHOUSE`이고 요청서는 `REQUESTED`로 남습니다. 반려하거나 재고가 채워진 뒤 다시 승인합니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVING`으로 남습니다. 이때는 지점 취소·본사 반려가 막히고(`409 SALES_ORDER_APPROVING`), **다시 승인**하면 처음 정한 창고로 같은 예약을 확인해 승인됩니다. 재고는 한 번만 잡힙니다.
+            - 승인자는 로그인 사용자, 승인 시각은 요청 시각(한국 시간)으로 기록되고, 상세 응답에 재고를 잡은 창고(`fromWarehouseCode`)와 함께 담깁니다.
             - 요청 본문은 없습니다. 승인 대기 요청서는 내용이 바뀌지 않으므로 `version`을 보내지 않습니다.
             - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공합니다. 뒤 요청이 승인·반려면 `409 SALES_ORDER_INVALID_STATUS`, 승인 전 화면에서 보낸 지점 취소면 `409 CONCURRENT_MODIFICATION`입니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
@@ -423,10 +428,19 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "승인할 수 없는 상태 (이미 승인·반려·취소됨)",
+    @ApiResponse(responseCode = "409", description = "승인할 수 없는 상태 (이미 승인·반려·취소됨), 가용 재고 부족, 지점·공급 창고 사용 중지, 동시에 다른 승인이 상태를 되돌림",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
-                    examples = @ExampleObject(value = SALES_ORDER_INVALID_STATUS)))
+                    examples = {
+                            @ExampleObject(name = "승인할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "가용 재고 부족", value = SALES_ORDER_INSUFFICIENT_STOCK),
+                            @ExampleObject(name = "창고 사용 중지", value = INVALID_SUPPLY_WAREHOUSE),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
+                    }))
+    @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `APPROVING`으로 남음, 다시 승인)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
     @RequireRoles({Role.HQ_MANAGER})
     @PostMapping("/{soNumber}/approve")
     ApiResult<SalesOrderDetailResponse> approveSalesOrder(
@@ -444,6 +458,7 @@ public interface SalesOrderApi {
             - 반려 사유는 필수입니다. (공백 불가, 200자 이하) 지점이 상세에서 사유를 확인합니다.
             - 반려자는 로그인 사용자, 반려 시각은 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
             - 승인 전이므로 재고에는 영향이 없습니다.
+            - 승인 처리 중(`APPROVING`)이면 재고가 이미 잡혔을 수 있어 `409 SALES_ORDER_APPROVING`입니다. 다시 승인해 결과를 정한 뒤 처리합니다.
             - 승인 대기 요청서는 내용이 바뀌지 않으므로 `version`을 보내지 않습니다.
             - 같은 요청서에 승인·반려·지점 취소가 동시에 들어오면 먼저 처리된 요청만 성공합니다. 뒤 요청이 승인·반려면 `409 SALES_ORDER_INVALID_STATUS`, 승인 전 화면에서 보낸 지점 취소면 `409 CONCURRENT_MODIFICATION`입니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
@@ -459,10 +474,13 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "반려할 수 없는 상태 (이미 승인·반려·취소됨)",
+    @ApiResponse(responseCode = "409", description = "반려할 수 없는 상태 (이미 승인·반려·취소됨), 승인 처리 중",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
-                    examples = @ExampleObject(value = SALES_ORDER_INVALID_STATUS)))
+                    examples = {
+                            @ExampleObject(name = "반려할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "승인 처리 중", value = SALES_ORDER_APPROVING)
+                    }))
     @RequireRoles({Role.HQ_MANAGER})
     @PostMapping("/{soNumber}/reject")
     ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
@@ -489,7 +507,9 @@ public interface SalesOrderApi {
             - 재고 예약이 없거나 해제된 요청서는 `409 SALES_ORDER_RESERVATION_INVALID`입니다. (재고 예약 도입 전에 승인된 요청서 포함)
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
-    @ApiResponse(responseCode = "200", description = "출고 성공 (출고된 요청서 상세 반환)", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "200", description = "출고 성공 (출고된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = SHIP_RESPONSE)))
     @ApiResponse(responseCode = "400", description = "`version` 누락",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
@@ -592,6 +612,10 @@ public interface SalesOrderApi {
                 "rejectedByName": null,
                 "rejectedAt": null,
                 "rejectReason": null,
+                "fromWarehouseCode": null,
+                "shippedBy": null,
+                "shippedByName": null,
+                "shippedAt": null,
                 "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -627,6 +651,10 @@ public interface SalesOrderApi {
                 "rejectedByName": null,
                 "rejectedAt": null,
                 "rejectReason": null,
+                "fromWarehouseCode": null,
+                "shippedBy": null,
+                "shippedByName": null,
+                "shippedAt": null,
                 "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -662,6 +690,10 @@ public interface SalesOrderApi {
                 "rejectedByName": null,
                 "rejectedAt": null,
                 "rejectReason": null,
+                "fromWarehouseCode": null,
+                "shippedBy": null,
+                "shippedByName": null,
+                "shippedAt": null,
                 "version": 2,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -697,7 +729,11 @@ public interface SalesOrderApi {
                 "rejectedByName": null,
                 "rejectedAt": null,
                 "rejectReason": null,
-                "version": 1,
+                "fromWarehouseCode": "WH-HQ-001",
+                "shippedBy": null,
+                "shippedByName": null,
+                "shippedAt": null,
+                "version": 3,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -732,7 +768,50 @@ public interface SalesOrderApi {
                 "rejectedByName": "박철수",
                 "rejectedAt": "2026-12-09T15:00:00",
                 "rejectReason": "본사 재고 부족으로 다음 주에 다시 요청해 주세요",
+                "fromWarehouseCode": null,
+                "shippedBy": null,
+                "shippedByName": null,
+                "shippedAt": null,
                 "version": 1,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                ]
+              },
+              "error": null
+            }""";
+
+    String SHIP_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "SHIPPED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "approvedBy": "HQ002",
+                "approvedByName": "박철수",
+                "approvedAt": "2026-12-09T15:00:00",
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
+                "fromWarehouseCode": "WH-HQ-001",
+                "shippedBy": "HQ003",
+                "shippedByName": "최민수",
+                "shippedAt": "2026-12-10T09:00:00",
+                "version": 4,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -769,6 +848,7 @@ public interface SalesOrderApi {
                   "all": 1,
                   "draft": 0,
                   "requested": 1,
+                  "approving": 0,
                   "approved": 0,
                   "rejected": 0,
                   "shipped": 0,
@@ -890,6 +970,36 @@ public interface SalesOrderApi {
               "error": {
                 "code": "INVENTORY_SERVICE_UNAVAILABLE",
                 "message": "재고 처리 결과를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_APPROVING = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_APPROVING",
+                "message": "승인 처리 중인 요청서는 취소하거나 반려할 수 없습니다. 승인을 다시 진행해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_INSUFFICIENT_STOCK = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_INSUFFICIENT_STOCK",
+                "message": "본사 창고의 가용 재고가 부족합니다."
+              }
+            }""";
+
+    String INVALID_SUPPLY_WAREHOUSE = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "INVALID_SUPPLY_WAREHOUSE",
+                "message": "지점 창고나 공급 본사 창고가 사용 중이 아니어서 처리할 수 없습니다."
               }
             }""";
 }

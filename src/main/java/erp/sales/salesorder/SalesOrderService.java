@@ -76,7 +76,7 @@ public class SalesOrderService {
     // 새 상태가 생기면 기본 목록에 넣을지 여기서 정한다
     // 작성 중(DRAFT)·취소(CANCELLED)도 직접 골랐을 때만 (이슈 #11)
     private static final List<SalesOrderStatus> DEFAULT_STATUSES = List.of(
-            SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED,
+            SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVING, SalesOrderStatus.APPROVED,
             SalesOrderStatus.SHIPPED, SalesOrderStatus.RECEIVED);
 
     // 목록 페이지 크기 (화면 SO-01·SO-04 선택지)

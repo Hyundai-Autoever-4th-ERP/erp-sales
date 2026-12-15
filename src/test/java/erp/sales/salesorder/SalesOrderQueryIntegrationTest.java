@@ -380,6 +380,29 @@ class SalesOrderQueryIntegrationTest {
     }
 
     @Test
+    @DisplayName("승인 처리 중 요청서는 기본 목록·전체 탭·지연·KPI 전체에 포함되고 승인 처리 중 탭에 따로 센다")
+    void list_approving() throws Exception {
+        save("SO-2026-0010", "WH-BR-001", SalesOrderStatus.APPROVING, TODAY.minusDays(1), SalesOrderPriority.NORMAL);
+        String hqStaff = TestTokens.bearer("HQ_STAFF");
+
+        mockMvc.perform(get(URL).header(HttpHeaders.AUTHORIZATION, hqStaff))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(1))
+                .andExpect(jsonPath("$.data.content[0].status").value("APPROVING"))
+                .andExpect(jsonPath("$.data.content[0].delayed").value(true))
+                .andExpect(jsonPath("$.data.statusCounts.all").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.approving").value(1))
+                .andExpect(jsonPath("$.data.statusCounts.requested").value(0));
+        mockMvc.perform(get(URL).param("delayed", "true").header(HttpHeaders.AUTHORIZATION, hqStaff))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+        mockMvc.perform(get(URL + "/summary").header(HttpHeaders.AUTHORIZATION, hqStaff))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.activeTotal").value(1))
+                .andExpect(jsonPath("$.data.requested").value(0))
+                .andExpect(jsonPath("$.data.delayed").value(1));
+    }
+
+    @Test
     @DisplayName("delayed=true면 지연 요청서만 조회한다")
     void list_delayed() throws Exception {
         saveKpiOrders();

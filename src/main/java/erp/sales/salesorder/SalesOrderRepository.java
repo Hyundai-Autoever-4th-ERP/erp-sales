@@ -28,6 +28,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
               and so.requestedAt < :to
               and (:delayedOnly = false
                    or (so.status in (erp.sales.salesorder.SalesOrderStatus.REQUESTED,
+                                     erp.sales.salesorder.SalesOrderStatus.APPROVING,
                                      erp.sales.salesorder.SalesOrderStatus.APPROVED,
                                      erp.sales.salesorder.SalesOrderStatus.SHIPPED)
                        and so.requestedDeliveryDate < :today))
@@ -70,6 +71,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                 so.soNumber, so.branchCode, so.status,
                 case when so.priority = erp.sales.salesorder.SalesOrderPriority.URGENT then true else false end,
                 case when so.status in (erp.sales.salesorder.SalesOrderStatus.REQUESTED,
+                                        erp.sales.salesorder.SalesOrderStatus.APPROVING,
                                         erp.sales.salesorder.SalesOrderStatus.APPROVED,
                                         erp.sales.salesorder.SalesOrderStatus.SHIPPED)
                           and so.requestedDeliveryDate < :today then true else false end,
@@ -112,6 +114,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
     @Query("""
             select new erp.sales.salesorder.dto.response.SalesOrderKpiResponse(
                 count(case when so.status in (erp.sales.salesorder.SalesOrderStatus.REQUESTED,
+                                              erp.sales.salesorder.SalesOrderStatus.APPROVING,
                                               erp.sales.salesorder.SalesOrderStatus.APPROVED,
                                               erp.sales.salesorder.SalesOrderStatus.SHIPPED,
                                               erp.sales.salesorder.SalesOrderStatus.RECEIVED) then 1 end),
@@ -119,6 +122,7 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, Long> {
                 count(case when so.status = erp.sales.salesorder.SalesOrderStatus.APPROVED then 1 end),
                 count(case when so.status = erp.sales.salesorder.SalesOrderStatus.SHIPPED then 1 end),
                 count(case when so.status in (erp.sales.salesorder.SalesOrderStatus.REQUESTED,
+                                              erp.sales.salesorder.SalesOrderStatus.APPROVING,
                                               erp.sales.salesorder.SalesOrderStatus.APPROVED,
                                               erp.sales.salesorder.SalesOrderStatus.SHIPPED)
                                 and so.requestedDeliveryDate < :today then 1 end))
