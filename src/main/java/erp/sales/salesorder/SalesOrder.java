@@ -85,6 +85,12 @@ public class SalesOrder {
 
     private LocalDateTime approvedAt;
 
+    // 재고를 잡은 본사 창고 코드 (승인을 시작할 때 지점의 공급 창고로 정한다, 승인 처리 전에는 null)
+    private String fromWarehouseCode;
+
+    // Inventory 재고 예약 ID (예약이 끝나 승인되면 채운다, 승인 전에는 null)
+    private Long reservationId;
+
     // 반려자 사번, 반려 시점 이름, 반려 시각, 반려 사유 (반려 전에는 null)
     private String rejectedBy;
 
@@ -175,9 +181,13 @@ public class SalesOrder {
     }
 
     // 취소: 승인 전(DRAFT, REQUESTED)인 요청서만 취소할 수 있고, 취소 사유는 반드시 남긴다
+    // 승인 처리 중(APPROVING)이면 재고가 이미 잡혔을 수 있어서 취소할 수 없다
     public void cancel(String cancelledBy, String cancelledByName, LocalDateTime cancelledAt, String cancelReason) {
         if (cancelReason == null || cancelReason.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (status == SalesOrderStatus.APPROVING) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_APPROVING);
         }
         if (status != SalesOrderStatus.DRAFT && status != SalesOrderStatus.REQUESTED) {
             throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
@@ -189,19 +199,43 @@ public class SalesOrder {
         this.cancelReason = cancelReason;
     }
 
-    // 승인: 승인 대기(REQUESTED) → 승인(APPROVED). 재고는 승인할 때가 아니라 출고할 때 확인한다
-    public void approve(String approvedBy, String approvedByName, LocalDateTime approvedAt) {
+    // 승인 시작: 승인 대기(REQUESTED) → 승인 처리 중(APPROVING), 재고를 잡을 본사 창고를 정한다
+    // 이미 승인 처리 중이면 처음 정한 창고 그대로 둔다 (예약 결과를 몰라 남은 요청서를 다시 승인할 때)
+    public void startApproving(String fromWarehouseCode) {
+        if (status == SalesOrderStatus.APPROVING) {
+            return;
+        }
         requireStatus(SalesOrderStatus.REQUESTED);
+        this.status = SalesOrderStatus.APPROVING;
+        this.fromWarehouseCode = fromWarehouseCode;
+    }
+
+    // 승인: 승인 처리 중(APPROVING) → 승인(APPROVED), Inventory 재고 예약 ID를 남긴다
+    // 재고는 승인할 때 예약으로 잡아 두고, 출고할 때 예약을 확정해 실제로 뺀다
+    public void approve(Long reservationId, String approvedBy, String approvedByName, LocalDateTime approvedAt) {
+        requireStatus(SalesOrderStatus.APPROVING);
         this.status = SalesOrderStatus.APPROVED;
+        this.reservationId = reservationId;
         this.approvedBy = approvedBy;
         this.approvedByName = approvedByName;
         this.approvedAt = approvedAt;
+    }
+
+    // 승인 되돌리기: 승인 처리 중(APPROVING) → 승인 대기(REQUESTED)
+    // Inventory가 재고 예약을 거절했을 때 (재고 부족, 창고 사용 중지) 다시 승인·반려·취소할 수 있게 한다
+    public void cancelApproving() {
+        requireStatus(SalesOrderStatus.APPROVING);
+        this.status = SalesOrderStatus.REQUESTED;
+        this.fromWarehouseCode = null;
     }
 
     // 반려: 승인 대기(REQUESTED) → 반려(REJECTED), 반려 사유는 반드시 남긴다
     public void reject(String rejectedBy, String rejectedByName, LocalDateTime rejectedAt, String rejectReason) {
         if (rejectReason == null || rejectReason.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (status == SalesOrderStatus.APPROVING) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_APPROVING);
         }
         requireStatus(SalesOrderStatus.REQUESTED);
         this.status = SalesOrderStatus.REJECTED;

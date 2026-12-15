@@ -1,5 +1,7 @@
 package erp.sales.salesorder;
 
+import erp.sales.client.inventory.InventoryClient;
+import erp.sales.client.inventory.ReservationItem;
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
 import erp.sales.common.auth.AuthUser;
@@ -84,6 +86,7 @@ public class SalesOrderService {
     // 생성자 주입
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
+    private final InventoryClient inventoryClient;
     // 현재 시각 (테스트에서 날짜를 고정할 수 있게 주입받는다)
     private final Clock clock;
     // 요청서 버전을 바로 올리는 잠금에 쓴다 (수정·제출·취소 응답에 새 버전을 담기 위해)
@@ -205,11 +208,24 @@ public class SalesOrderService {
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
-    // 승인: REQUESTED → APPROVED (승인자는 로그인 사용자, 승인 시각은 지금)
+    // 승인: REQUESTED → APPROVING → APPROVED (승인자는 로그인 사용자, 승인 시각은 지금)
+    // 지점의 공급 본사 창고에 재고를 예약하고, 요청 번호를 예약 번호로 써서 다시 승인해도 두 번 잡히지 않는다
+    // 재고 부족·창고 사용 중지(409)나 Inventory 장애(503)면 롤백되어 REQUESTED로 남는다
     @Transactional
     public SalesOrderDetailResponse approveSalesOrder(String soNumber, AuthUser user) {
         SalesOrder salesOrder = findForReview(soNumber);
-        salesOrder.approve(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+
+        // Inventory를 부르기 전에 상태부터 확인한다 (이미 승인·반려·취소된 요청서로 재고를 잡지 않게)
+        if (salesOrder.getStatus() != SalesOrderStatus.REQUESTED) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+
+        String fromWarehouseCode = inventoryClient.findSupplyWarehouseCode(salesOrder.getBranchCode());
+        salesOrder.startApproving(fromWarehouseCode);
+        Long reservationId = inventoryClient.reserve(salesOrder.getSoNumber(), fromWarehouseCode,
+                user.employeeNumber(), toReservationItems(salesOrder));
+        salesOrder.approve(reservationId, user.employeeNumber(), user.name(),
+                LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
         salesOrderRepository.flush();
         return SalesOrderDetailResponse.from(salesOrder);
     }
@@ -272,6 +288,13 @@ public class SalesOrderService {
         }
         entityManager.lock(salesOrder, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
         return salesOrder;
+    }
+
+    // 요청서 품목 → Inventory 예약 품목 (부품 코드, 수량)
+    private List<ReservationItem> toReservationItems(SalesOrder salesOrder) {
+        return salesOrder.getLines().stream()
+                .map(line -> new ReservationItem(line.getSku(), line.getQuantity()))
+                .toList();
     }
 
     // 승인·반려할 요청서 (본사 전용이라 지점 범위는 보지 않고, 임시저장은 본사에 없는 것과 같게 404)

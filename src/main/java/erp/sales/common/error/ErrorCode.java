@@ -37,6 +37,7 @@ public enum ErrorCode {
     // 발주 요청서
     SALES_ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "발주 요청서를 찾을 수 없습니다."),
     SALES_ORDER_INVALID_STATUS(HttpStatus.CONFLICT, "현재 요청서 상태에서는 할 수 없는 작업입니다."),
+    SALES_ORDER_APPROVING(HttpStatus.CONFLICT, "승인 처리 중인 요청서는 취소하거나 반려할 수 없습니다. 승인을 다시 진행해 주세요."),
     SALES_ORDER_NUMBER_CONFLICT(HttpStatus.CONFLICT, "다른 요청서와 요청 번호가 겹쳤습니다. 다시 시도해 주세요.");
 
     // 필드

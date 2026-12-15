@@ -81,6 +81,12 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_by VARCHAR(40);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_by_name VARCHAR(100);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP;
 
+-- 승인할 때 재고를 잡은 본사 창고와 Inventory 예약 ID (승인 처리 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS from_warehouse_code VARCHAR(60);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS reservation_id BIGINT;
+-- 예전 ERD의 출발·도착 창고 짝 제약 제거 (도착 창고는 branch_code로 대신하고 출발 창고만 채운다)
+ALTER TABLE sales_orders DROP CONSTRAINT IF EXISTS sales_orders_warehouse_pair;
+
 -- 본사 반려 정보 (반려 전에는 비어 있음)
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_by VARCHAR(40);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_by_name VARCHAR(100);

@@ -1,5 +1,6 @@
 package erp.sales.salesorder;
 
+import erp.sales.client.inventory.InventoryClient;
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
 import erp.sales.common.auth.AuthUser;
@@ -49,13 +50,16 @@ class SalesOrderServiceTest {
     ItemClient itemClient;
 
     @Mock
+    InventoryClient inventoryClient;
+
+    @Mock
     EntityManager entityManager;
 
     SalesOrderService salesOrderService;
 
     @BeforeEach
     void setUp() {
-        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, CLOCK, entityManager);
+        salesOrderService = new SalesOrderService(salesOrderRepository, itemClient, inventoryClient, CLOCK, entityManager);
         given(itemClient.findBySkus(anyCollection())).willReturn(Map.of("OIL-FLT-001",
                 new ItemInfo("OIL-FLT-001", "오일필터", "EA", new BigDecimal("3200"), true)));
         given(salesOrderRepository.findMaxSoSequence(anyString(), anyInt())).willReturn(Optional.empty());
