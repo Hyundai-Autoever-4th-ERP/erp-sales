@@ -29,6 +29,11 @@ public enum ErrorCode {
     ITEM_INACTIVE(HttpStatus.CONFLICT, "거래가 중단된 부품입니다."),
     ITEM_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "부품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."),
 
+    // 재고 (Inventory)
+    INVENTORY_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "재고 처리 결과를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."),
+    INVALID_SUPPLY_WAREHOUSE(HttpStatus.CONFLICT, "지점 창고나 공급 본사 창고가 사용 중이 아니어서 처리할 수 없습니다."),
+    SALES_ORDER_INSUFFICIENT_STOCK(HttpStatus.CONFLICT, "본사 창고의 가용 재고가 부족합니다."),
+
     // 발주 요청서
     SALES_ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "발주 요청서를 찾을 수 없습니다."),
     SALES_ORDER_INVALID_STATUS(HttpStatus.CONFLICT, "현재 요청서 상태에서는 할 수 없는 작업입니다."),
