@@ -252,13 +252,30 @@ public class SalesOrder {
         this.rejectReason = rejectReason;
     }
 
-    // 출고: 승인(APPROVED) → 출고(SHIPPED, 배송 중), 출고자·출고 시각을 남긴다
-    public void ship(String shippedBy, String shippedByName, LocalDateTime shippedAt) {
+    // 출고 시작: 승인(APPROVED) 상태에서 처음 출고를 누른 사람·시각을 남긴다
+    // 이미 출고를 시작했으면 처음 사람·시각을 그대로 둔다 (재고 확정 결과를 몰라 다른 직원이 다시 출고할 때)
+    public void startShipping(String shippedBy, String shippedByName, LocalDateTime shippedAt) {
         requireStatus(SalesOrderStatus.APPROVED);
-        this.status = SalesOrderStatus.SHIPPED;
+        if (this.shippedBy != null) {
+            return;
+        }
         this.shippedBy = shippedBy;
         this.shippedByName = shippedByName;
         this.shippedAt = shippedAt;
+    }
+
+    // 이미 출고를 시작했는지 (처음 출고자가 남아 있는지)
+    public boolean isShippingStarted() {
+        return shippedBy != null;
+    }
+
+    // 출고: 승인(APPROVED) → 출고(SHIPPED, 배송 중). 출고자·출고 시각은 출고를 시작할 때 남긴 값
+    public void ship() {
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (!isShippingStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        this.status = SalesOrderStatus.SHIPPED;
     }
 
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다

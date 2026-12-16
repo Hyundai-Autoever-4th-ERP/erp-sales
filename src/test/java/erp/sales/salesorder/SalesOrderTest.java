@@ -480,12 +480,13 @@ class SalesOrderTest {
     }
 
     @Test
-    @DisplayName("승인된 요청서를 출고하면 SHIPPED가 되고 출고 정보가 남는다")
+    @DisplayName("승인된 요청서를 출고하면 SHIPPED가 되고 출고를 시작한 사람·시각이 남는다")
     void ship() {
         SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
         LocalDateTime shippedAt = NOW.plusDays(1);
 
-        salesOrder.ship("HQ003", "최민수", shippedAt);
+        salesOrder.startShipping("HQ003", "최민수", shippedAt);
+        salesOrder.ship();
 
         assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
         assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
@@ -500,21 +501,44 @@ class SalesOrderTest {
         SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
         SalesOrder approving = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
         approving.startApproving("WH-HQ-001");
-        SalesOrder shipped = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
-        shipped.ship("HQ003", "최민수", NOW);
+        SalesOrder shipped = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
 
         for (SalesOrder salesOrder : List.of(requested, approving, shipped)) {
             SalesOrderStatus before = salesOrder.getStatus();
-            assertError(() -> salesOrder.ship("HQ003", "최민수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(() -> salesOrder.startShipping("HQ003", "최민수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(salesOrder::ship, ErrorCode.SALES_ORDER_INVALID_STATUS);
             assertThat(salesOrder.getStatus()).isEqualTo(before);
         }
     }
 
     @Test
+    @DisplayName("이미 출고를 시작했으면 다른 직원이 다시 시작해도 처음 출고자·시각이 남는다")
+    void startShipping_again() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startShipping("HQ003", "최민수", NOW);
+
+        salesOrder.startShipping("HQ004", "김재고", NOW.plusMinutes(5));
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(salesOrder.isShippingStarted()).isTrue();
+        assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
+        assertThat(salesOrder.getShippedByName()).isEqualTo("최민수");
+        assertThat(salesOrder.getShippedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("출고를 시작하지 않은 요청서는 바로 출고 완료할 수 없다")
+    void ship_notStarted() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+
+        assertError(salesOrder::ship, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
     @DisplayName("출고된 요청서는 지점이 취소할 수 없다")
     void cancel_afterShipped() {
-        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
-        salesOrder.ship("HQ003", "최민수", NOW);
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
 
         assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
     }
@@ -531,6 +555,12 @@ class SalesOrderTest {
     private SalesOrder approved(SalesOrder salesOrder) {
         salesOrder.startApproving("WH-HQ-001");
         salesOrder.approve(7L, "HQ002", "박철수", NOW);
+        return salesOrder;
+    }
+
+    private SalesOrder shipped(SalesOrder salesOrder) {
+        salesOrder.startShipping("HQ003", "최민수", NOW);
+        salesOrder.ship();
         return salesOrder;
     }
 

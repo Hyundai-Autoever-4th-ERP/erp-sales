@@ -296,30 +296,50 @@ public class SalesOrderService {
         });
     }
 
-    // 출고: APPROVED → SHIPPED (출고자는 로그인 사용자, 출고 시각은 지금)
+    // 출고: APPROVED → SHIPPED
     // 승인할 때 잡은 재고 예약을 Inventory에서 확정해 본사 창고 재고를 실제로 뺀다
-    // 출고 대기에서는 출고 말고 갈 상태가 없고 확정은 다시 요청해도 한 번만 빠지므로, 중간 상태 없이 한 트랜잭션으로 처리한다
-    // (확정 응답을 못 받거나 확정 뒤 저장이 실패하면 APPROVED로 남고, 다시 출고하면 된다)
-    @Transactional
+    // 확정 결과를 모르고 끝나 다른 직원이 다시 출고해도 두 서비스의 출고자가 같도록,
+    // 처음 출고를 누른 사람·시각을 먼저 저장하고 Inventory에는 매번 그 사람으로 확정을 요청한다
+    // 출고 대기에서는 출고 말고 갈 상태가 없어 중간 상태 없이 APPROVED로 두고 다시 출고하면 된다
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, AuthUser user) {
-        SalesOrder salesOrder = findForReview(soNumber);
-        if (!salesOrder.getVersion().equals(version)) {
-            throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
-        }
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
 
-        // Inventory를 부르기 전에 상태와 예약부터 확인한다
-        // (재고 예약을 도입하기 전에 승인된 요청서는 예약 ID가 없어 출고할 수 없다)
-        if (salesOrder.getStatus() != SalesOrderStatus.APPROVED) {
-            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
-        }
-        if (salesOrder.getReservationId() == null) {
-            throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
-        }
+        // 1. 처음 출고하는 사람·시각을 저장하고, Inventory에 보낼 예약 ID와 출고자를 꺼내 둔다
+        ShippingAttempt attempt = transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            // 이미 출고를 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 출고할 때는 화면 버전을 비교하지 않는다
+            if (!salesOrder.isShippingStarted() && !salesOrder.getVersion().equals(version)) {
+                throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+            }
 
-        inventoryClient.confirmReservation(salesOrder.getReservationId(), user.employeeNumber());
-        salesOrder.ship(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
-        salesOrderRepository.flush();
-        return SalesOrderDetailResponse.from(salesOrder);
+            // Inventory를 부르기 전에 상태와 예약부터 확인한다
+            // (재고 예약을 도입하기 전에 승인된 요청서는 예약 ID가 없어 출고할 수 없다)
+            if (salesOrder.getStatus() != SalesOrderStatus.APPROVED) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+            }
+            if (salesOrder.getReservationId() == null) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+            }
+
+            salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+            salesOrderRepository.flush();
+            return new ShippingAttempt(salesOrder.getReservationId(), salesOrder.getShippedBy());
+        });
+
+        // 2. 재고 확정 (이미 확정된 예약이면 Inventory는 다시 빼지 않고 성공을 돌려준다)
+        //    실패하면 APPROVED로 남고, 다시 출고하면 처음 출고자로 확정을 요청한다
+        inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+
+        // 3. 출고 완료 (다른 시도가 먼저 출고했으면 출고된 상세를 돌려준다)
+        return transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            if (salesOrder.getStatus() != SalesOrderStatus.SHIPPED) {
+                salesOrder.ship();
+                salesOrderRepository.flush();
+            }
+            return SalesOrderDetailResponse.from(salesOrder);
+        });
     }
 
     // 반려: REQUESTED → REJECTED (반려자는 로그인 사용자, 반려 시각은 지금, 사유는 요청에서)
@@ -561,5 +581,9 @@ public class SalesOrderService {
 
     // 승인 한 번의 시도: 1단계에서 올린 버전, 첫 시도 여부, 재고를 잡을 본사 창고, 예약할 품목
     private record ApprovingAttempt(Long version, boolean first, String fromWarehouseCode, List<ReservationItem> items) {
+    }
+
+    // 출고 한 번의 시도: 확정할 예약 ID, 처음 출고자 사번
+    private record ShippingAttempt(Long reservationId, String shippedBy) {
     }
 }

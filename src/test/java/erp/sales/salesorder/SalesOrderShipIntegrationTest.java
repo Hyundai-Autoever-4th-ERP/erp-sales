@@ -5,6 +5,7 @@ import erp.sales.client.inventory.InventoryClient;
 import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
 import erp.sales.support.TestTokens;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,7 +23,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.time.Clock;
@@ -35,6 +35,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -43,10 +45,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
-@Transactional
 class SalesOrderShipIntegrationTest {
 
     static final String URL = "/api/v1/sales-orders";
+    static final String SO_PREFIX = "SO-SHP-";
     static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
     static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 10, 30, 15);
     static final LocalDate TODAY = NOW.toLocalDate();
@@ -67,8 +69,7 @@ class SalesOrderShipIntegrationTest {
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .defaultRequest(get("/").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
                 .build();
-        jdbcTemplate.update("delete from sales_order_lines");
-        jdbcTemplate.update("delete from sales_orders");
+        deleteFixtures();
 
         insertOrder("SO-SHP-0001", "APPROVED", 7L);
         insertOrder("SO-SHP-0002", "APPROVED", null);
@@ -76,6 +77,11 @@ class SalesOrderShipIntegrationTest {
         insertOrder("SO-SHP-0004", "APPROVING", null);
         insertOrder("SO-SHP-0005", "SHIPPED", 8L);
         insertOrder("SO-SHP-0006", "DRAFT", null);
+    }
+
+    @AfterEach
+    void tearDown() {
+        deleteFixtures();
     }
 
     @Test
@@ -192,9 +198,53 @@ class SalesOrderShipIntegrationTest {
                 .andExpect(status().is(ErrorCode.valueOf(errorCode).getStatus().value()))
                 .andExpect(jsonPath("$.error.code").value(errorCode));
 
-        Map<String, Object> row = savedRow("SO-SHP-0001");
-        assertThat(row).containsEntry("status", "APPROVED");
-        assertThat(row.get("shipped_by")).isNull();
+        assertThat(savedRow("SO-SHP-0001"))
+                .containsEntry("status", "APPROVED")
+                .containsEntry("shipped_by", "HQ002");
+        mockMvc.perform(get(URL + "/SO-SHP-0001"))
+                .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.shippedBy").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("재고 확정 응답을 받지 못해 다른 직원이 같은 화면에서 다시 출고하면, 처음 출고자로 재고 확정을 요청하고 처음 출고자·시각이 남는다")
+    void ship_retryByOtherStaff_keepsFirstShipper() throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("INVENTORY_SERVICE_UNAVAILABLE"));
+
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.shippedBy").value("HQ002"))
+                .andExpect(jsonPath("$.data.shippedByName").value("박철수"))
+                .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()));
+
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+        verify(inventoryClient, never()).confirmReservation(7L, "HQ004");
+    }
+
+    private static String otherStaff() {
+        Map<String, Object> claims = TestTokens.claims("HQ_STAFF");
+        claims.put("sub", "HQ004");
+        claims.put("name", "김재고");
+        return "Bearer " + TestTokens.token(claims);
+    }
+
+    private void deleteFixtures() {
+        jdbcTemplate.update("""
+                delete from sales_order_lines
+                where sales_order_id in (select id from sales_orders where so_number like ?)
+                """, SO_PREFIX + "%");
+        jdbcTemplate.update("delete from sales_orders where so_number like ?", SO_PREFIX + "%");
     }
 
     private ResultActions ship(String soNumber, long version) throws Exception {
