@@ -20,12 +20,14 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -33,13 +35,16 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -390,6 +395,42 @@ class SalesOrderReceiveIntegrationTest {
                 argThat(performedBy -> !performedBy.equals(receivedBy)), anyList());
     }
 
+    @Test
+    @DisplayName("지점 입고 응답을 기다리는 사이 다른 직원이 도착 확인을 끝내고 앞 요청에 통신 오류가 나면, 앞 요청도 503이 아니라 도착한 상세를 받는다")
+    void receive_unknownResultAfterOtherStaffReceived() throws Exception {
+        CountDownLatch firstCalled = new CountDownLatch(1);
+        CountDownLatch secondDone = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        willAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                firstCalled.countDown();
+                secondDone.await(10, TimeUnit.SECONDS);
+                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+            }
+            return null;
+        }).given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+
+        CompletableFuture<MockHttpServletResponse> first =
+                CompletableFuture.supplyAsync(() -> receiveResponse(TestTokens.bearer("BRANCH_STAFF")));
+        assertThat(firstCalled.await(10, TimeUnit.SECONDS)).isTrue();
+
+        mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(AS_SHIPPED))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECEIVED"));
+        secondDone.countDown();
+
+        MockHttpServletResponse firstResponse = first.get(10, TimeUnit.SECONDS);
+        String body = firstResponse.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(firstResponse.getStatus()).isEqualTo(200);
+        assertThat((String) JsonPath.read(body, "$.data.status")).isEqualTo("RECEIVED");
+        assertThat((String) JsonPath.read(body, "$.data.receivedBy")).isEqualTo("BR001");
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
+        assertThat(savedRow("SO-ARV-0001")).containsEntry("status", "RECEIVED");
+    }
+
     private ResultActions receive(String soNumber, long version) throws Exception {
         return receive(soNumber, AS_SHIPPED.replace("\"version\": 0", "\"version\": " + version));
     }
@@ -398,6 +439,18 @@ class SalesOrderReceiveIntegrationTest {
         return mockMvc.perform(post(URL + "/" + soNumber + "/receive")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
+    }
+
+    private MockHttpServletResponse receiveResponse(String authorization) {
+        try {
+            return mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
+                            .header(HttpHeaders.AUTHORIZATION, authorization)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(AS_SHIPPED))
+                    .andReturn().getResponse();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private int receiveStatus(String authorization) {

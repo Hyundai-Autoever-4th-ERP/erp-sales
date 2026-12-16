@@ -370,7 +370,27 @@ public class SalesOrderService {
 
         // 2. 지점 입고 (요청 번호가 출고 번호이고, 같은 내용으로 다시 요청하면 Inventory는 다시 늘리지 않는다)
         //    실패하면 SHIPPED로 남고, 다시 확인하면 처음 수령자로 지점 입고를 요청한다
-        inventoryClient.receiveAtBranch(soNumber, attempt.branchCode(), attempt.receivedBy(), attempt.items());
+        try {
+            inventoryClient.receiveAtBranch(soNumber, attempt.branchCode(), attempt.receivedBy(), attempt.items());
+        } catch (RuntimeException e) {
+            // Inventory가 거절했으면(출고 기록과 맞지 않음) 결과가 분명하므로 그대로 돌려준다
+            if (e instanceof BusinessException rejected
+                    && rejected.getErrorCode() == ErrorCode.SALES_ORDER_ARRIVAL_REJECTED) {
+                throw e;
+            }
+            // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 도착 확인이 끝났을 수 있으므로 다시 읽는다
+            // 이미 도착했으면 도착한 상세를 돌려주고, 아직 배송 중이면 결과를 모르는 그대로 오류를 돌려준다
+            SalesOrderDetailResponse alreadyReceived = transaction.execute(status -> {
+                SalesOrder salesOrder = findForArrival(soNumber, user);
+                return salesOrder.getStatus() == SalesOrderStatus.RECEIVED
+                        ? SalesOrderDetailResponse.from(salesOrder)
+                        : null;
+            });
+            if (alreadyReceived != null) {
+                return alreadyReceived;
+            }
+            throw e;
+        }
 
         // 3. 도착 완료 (다른 시도가 먼저 끝냈으면 도착한 상세를 돌려준다)
         return transaction.execute(status -> {
