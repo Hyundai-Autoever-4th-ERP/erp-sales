@@ -19,21 +19,28 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -232,6 +239,79 @@ class SalesOrderShipIntegrationTest {
         verify(inventoryClient, never()).confirmReservation(7L, "HQ004");
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {0, 1})
+    @DisplayName("재고 확정 응답을 받지 못한 뒤에는 처음 누른 화면의 버전이나 새로고침한 화면의 버전으로 다시 출고할 수 있다")
+    void ship_retryWithIssuedVersion(long retryVersion) throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isServiceUnavailable());
+        assertThat(savedVersion("SO-SHP-0001")).isEqualTo(1L);
+
+        ship("SO-SHP-0001", retryVersion)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"));
+
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {999, 2, -1})
+    @DisplayName("재고 확정 응답을 받지 못한 뒤 발급된 적 없는 버전으로 다시 출고하면 Inventory를 부르지 않고 409 동시 수정을 반환한다")
+    void ship_retryWithUnissuedVersion(long retryVersion) throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isServiceUnavailable());
+
+        ship("SO-SHP-0001", retryVersion)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+
+        verify(inventoryClient, times(1)).confirmReservation(anyLong(), anyString());
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED");
+        assertThat(savedVersion("SO-SHP-0001")).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("재고 확정 응답을 기다리는 사이 다른 직원이 출고를 끝내고 앞 요청에 통신 오류가 나면, 앞 요청도 503이 아니라 출고된 상세를 받는다")
+    void ship_unknownResultAfterOtherStaffShipped() throws Exception {
+        CountDownLatch firstCalled = new CountDownLatch(1);
+        CountDownLatch secondDone = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        willAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                firstCalled.countDown();
+                secondDone.await(10, TimeUnit.SECONDS);
+                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+            }
+            return null;
+        }).given(inventoryClient).confirmReservation(anyLong(), anyString());
+
+        CompletableFuture<MockHttpServletResponse> first =
+                CompletableFuture.supplyAsync(() -> shipResponse(TestTokens.bearer("HQ_STAFF")));
+        assertThat(firstCalled.await(10, TimeUnit.SECONDS)).isTrue();
+
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"));
+        secondDone.countDown();
+
+        MockHttpServletResponse firstResponse = first.get(10, TimeUnit.SECONDS);
+        String body = firstResponse.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(firstResponse.getStatus()).isEqualTo(200);
+        assertThat((String) JsonPath.read(body, "$.data.status")).isEqualTo("SHIPPED");
+        assertThat((String) JsonPath.read(body, "$.data.shippedBy")).isEqualTo("HQ002");
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "SHIPPED");
+    }
+
     private static String otherStaff() {
         Map<String, Object> claims = TestTokens.claims("HQ_STAFF");
         claims.put("sub", "HQ004");
@@ -252,6 +332,23 @@ class SalesOrderShipIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                         {"version": %d}""".formatted(version)));
+    }
+
+    private MockHttpServletResponse shipResponse(String authorization) {
+        try {
+            return mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                            .header(HttpHeaders.AUTHORIZATION, authorization)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"version": 0}"""))
+                    .andReturn().getResponse();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Long savedVersion(String soNumber) {
+        return jdbcTemplate.queryForObject("select version from sales_orders where so_number = ?", Long.class, soNumber);
     }
 
     private Map<String, Object> savedRow(String soNumber) {

@@ -304,7 +304,7 @@ public class SalesOrderService {
         ShippingAttempt attempt = transaction.execute(status -> {
             SalesOrder salesOrder = findForReview(soNumber);
             // 이미 출고를 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 출고할 때는 화면 버전을 비교하지 않는다
-            if (!salesOrder.isShippingStarted() && !salesOrder.getVersion().equals(version)) {
+            if (!isRetryVersionAccepted(salesOrder.getVersion(), salesOrder.isShippingStarted(), version)) {
                 throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
             }
 
@@ -324,7 +324,28 @@ public class SalesOrderService {
 
         // 2. 재고 확정 (이미 확정된 예약이면 Inventory는 다시 빼지 않고 성공을 돌려준다)
         //    실패하면 APPROVED로 남고, 다시 출고하면 처음 출고자로 확정을 요청한다
-        inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+        try {
+            inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+        } catch (RuntimeException e) {
+            // Inventory가 거절했으면(예약이 없거나 확정할 수 없음) 결과가 분명하므로 그대로 돌려준다
+            if (e instanceof BusinessException rejected
+                    && rejected.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_INVALID) {
+                throw e;
+            }
+            // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 출고가 끝났을 수 있으므로 다시 읽는다
+            // 이미 출고됐으면 출고된 상세를 돌려주고, 아직 출고 대기면 결과를 모르는 그대로 오류를 돌려준다
+            SalesOrderDetailResponse alreadyShipped = transaction.execute(status -> {
+                SalesOrder salesOrder = findForReview(soNumber);
+                return salesOrder.getStatus() == SalesOrderStatus.SHIPPED
+                        || salesOrder.getStatus() == SalesOrderStatus.RECEIVED
+                        ? SalesOrderDetailResponse.from(salesOrder)
+                        : null;
+            });
+            if (alreadyShipped != null) {
+                return alreadyShipped;
+            }
+            throw e;
+        }
 
         // 3. 출고 완료 (다른 시도가 먼저 출고했으면 출고된 상세를 돌려준다)
         return transaction.execute(status -> {
@@ -353,7 +374,7 @@ public class SalesOrderService {
         ReceivingAttempt attempt = transaction.execute(status -> {
             SalesOrder salesOrder = findForArrival(soNumber, user);
             // 이미 도착 확인을 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 확인할 때는 화면 버전을 비교하지 않는다
-            if (!isReceiveVersionAccepted(salesOrder, version)) {
+            if (!isRetryVersionAccepted(salesOrder.getVersion(), salesOrder.isReceivingStarted(), version)) {
                 throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
             }
             // Inventory를 부르기 전에 상태부터 확인한다
@@ -494,13 +515,12 @@ public class SalesOrderService {
                 .toList();
     }
 
-    // 도착 확인 요청의 화면 버전을 받을 수 있는지
-    // 도착 확인 전: 지금 버전과 같아야 한다
-    // 도착 확인을 시작한 뒤: 시작할 때 버전이 한 번 올라가고, 같은 내용으로 다시 확인해도 바뀌는 값이 없어 그대로다
+    // 출고·도착 확인 요청의 화면 버전을 받을 수 있는지
+    // 시작 전: 지금 버전과 같아야 한다
+    // 시작한 뒤: 시작할 때 버전이 한 번 올라가고, 다시 시도해도 바뀌는 값이 없어 그대로다
     //   그래서 처음 누른 화면의 버전(지금 - 1)과 새로고침한 화면의 버전(지금)만 받고, 그 밖의 값은 409
-    private boolean isReceiveVersionAccepted(SalesOrder salesOrder, Long version) {
-        long current = salesOrder.getVersion();
-        if (!salesOrder.isReceivingStarted()) {
+    private boolean isRetryVersionAccepted(long current, boolean started, Long version) {
+        if (!started) {
             return version == current;
         }
         return version == current || version == current - 1;
