@@ -149,6 +149,10 @@ class SalesOrderReceiveIntegrationTest {
                 """
                 {"version": 0, "items": []}""",
                 """
+                {"version": 0, "items": [null]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, null]}""",
+                """
                 {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 4}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}]}""",
                 """
                 {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": -1}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}],
@@ -188,6 +192,7 @@ class SalesOrderReceiveIntegrationTest {
                 .containsEntry("status", "SHIPPED")
                 .containsEntry("received_by", null);
         assertThat(savedReceivedQuantities("SO-ARV-0001")).containsOnlyNulls();
+        assertThat(savedVersion("SO-ARV-0001")).isEqualTo(0L);
     }
 
     @Test

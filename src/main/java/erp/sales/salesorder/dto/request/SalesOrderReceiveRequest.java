@@ -16,7 +16,7 @@ public record SalesOrderReceiveRequest(
         Long version,
         @Schema(description = "품목별 도착 수량 (요청서의 모든 품목을 한 줄씩, 같은 SKU를 두 줄 보내면 400)")
         @NotEmpty @Valid
-        List<SalesOrderReceiveItemRequest> items,
+        List<@NotNull SalesOrderReceiveItemRequest> items,
         @Schema(description = "차이 사유 (출고 수량과 다르게 도착한 품목이 있으면 필수, 모두 같으면 보내지 않는다. MISSING: 배송 누락, DAMAGED: 파손, OTHER: 기타)",
                 example = "DAMAGED", nullable = true)
         ArrivalDiscrepancyReason discrepancyReason,
