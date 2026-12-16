@@ -561,8 +561,9 @@ public interface SalesOrderApi {
             - 품목이 빠지거나 남거나 같은 SKU가 두 줄이거나, 도착 수량이 범위를 벗어나거나, 차이 사유·메모 규칙을 어기면 `400`이고 재고를 건드리지 않습니다.
             - 도착 확인은 한 번만 합니다. 모자란 수량이 나중에 도착해도 이 요청서로 추가 입고하지 않습니다.
             - 수령자는 **처음 도착 확인을 누른** 로그인 사용자, 수령 시각은 그 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
-            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 요청서가 바뀌었으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 도착 확인을 끝냈으면 `409 SALES_ORDER_INVALID_STATUS`입니다.
-            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `SHIPPED`로 남습니다. 다시 도착 확인하면(다른 직원이어도, 같은 `version`이어도) 처음 확인한 사람으로 지점 입고를 요청하므로, 재고는 한 번만 늘고 수령자도 Inventory 입고 이력과 같습니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 요청서가 바뀌었으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 도착 확인을 끝냈으면 `409`(`SALES_ORDER_INVALID_STATUS` 또는 `CONCURRENT_MODIFICATION`)입니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `SHIPPED`로 남습니다. 다시 도착 확인하면(다른 직원이어도) 처음 확인한 사람으로 지점 입고를 요청하므로, 재고는 한 번만 늘고 수령자도 Inventory 입고 이력과 같습니다.
+            - 다시 도착 확인할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
             - 다시 도착 확인할 때는 처음과 같은 `items`·`discrepancyReason`·`memo`를 보내야 합니다. 다르면 `409 SALES_ORDER_ARRIVAL_MISMATCH`입니다.
             - 출고 기록과 맞지 않아 지점 재고에 반영할 수 없으면 `409 SALES_ORDER_ARRIVAL_REJECTED`입니다.
             - 다른 지점의 요청서는 `404`입니다.

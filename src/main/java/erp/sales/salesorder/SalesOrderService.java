@@ -353,7 +353,7 @@ public class SalesOrderService {
         ReceivingAttempt attempt = transaction.execute(status -> {
             SalesOrder salesOrder = findForArrival(soNumber, user);
             // 이미 도착 확인을 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 확인할 때는 화면 버전을 비교하지 않는다
-            if (!salesOrder.isReceivingStarted() && !salesOrder.getVersion().equals(version)) {
+            if (!isReceiveVersionAccepted(salesOrder, version)) {
                 throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
             }
             // Inventory를 부르기 전에 상태부터 확인한다
@@ -472,6 +472,18 @@ public class SalesOrderService {
         return salesOrder.getLines().stream()
                 .map(line -> new ReceivedItem(line.getSku(), line.getReceivedQuantity()))
                 .toList();
+    }
+
+    // 도착 확인 요청의 화면 버전을 받을 수 있는지
+    // 도착 확인 전: 지금 버전과 같아야 한다
+    // 도착 확인을 시작한 뒤: 시작할 때 버전이 한 번 올라가고, 같은 내용으로 다시 확인해도 바뀌는 값이 없어 그대로다
+    //   그래서 처음 누른 화면의 버전(지금 - 1)과 새로고침한 화면의 버전(지금)만 받고, 그 밖의 값은 409
+    private boolean isReceiveVersionAccepted(SalesOrder salesOrder, Long version) {
+        long current = salesOrder.getVersion();
+        if (!salesOrder.isReceivingStarted()) {
+            return version == current;
+        }
+        return version == current || version == current - 1;
     }
 
     // 도착 확인 요청 → 도메인이 쓰는 검수 내용 (같은 SKU가 두 줄이면 400)

@@ -338,6 +338,43 @@ class SalesOrderReceiveIntegrationTest {
         verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), eq("BR003"), anyList());
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {0, 1})
+    @DisplayName("지점 입고가 거절된 뒤에는 처음 누른 화면의 버전이나 새로고침한 화면의 버전으로 다시 도착 확인할 수 있다")
+    void receive_retryWithIssuedVersion(long retryVersion) throws Exception {
+        willThrow(new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED))
+                .willDoNothing()
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        receive("SO-ARV-0001", 0)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_ARRIVAL_REJECTED"));
+        assertThat(savedVersion("SO-ARV-0001")).isEqualTo(1L);
+
+        receive("SO-ARV-0001", retryVersion)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECEIVED"));
+
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {999, 2, -1})
+    @DisplayName("지점 입고가 거절된 뒤 발급된 적 없는 버전으로 다시 도착 확인하면 Inventory를 부르지 않고 409 동시 수정을 반환한다")
+    void receive_retryWithUnissuedVersion(long retryVersion) throws Exception {
+        willThrow(new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED))
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        receive("SO-ARV-0001", 0)
+                .andExpect(status().isConflict());
+
+        receive("SO-ARV-0001", retryVersion)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+
+        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        assertThat(savedRow("SO-ARV-0001")).containsEntry("status", "SHIPPED");
+        assertThat(savedVersion("SO-ARV-0001")).isEqualTo(1L);
+    }
+
     @Test
     @DisplayName("같은 요청서에 도착 확인이 동시에 들어와도 지점 입고는 처음 수령자로만 요청하고, 늦은 요청은 성공하거나 이미 도착으로 409를 받는다")
     void receive_twiceAtOnce() throws Exception {
@@ -385,6 +422,10 @@ class SalesOrderReceiveIntegrationTest {
     private Map<String, Object> savedRow(String soNumber) {
         return jdbcTemplate.queryForMap("select status, received_by, received_at from sales_orders where so_number = ?",
                 soNumber);
+    }
+
+    private Long savedVersion(String soNumber) {
+        return jdbcTemplate.queryForObject("select version from sales_orders where so_number = ?", Long.class, soNumber);
     }
 
     private List<Integer> savedReceivedQuantities(String soNumber) {
