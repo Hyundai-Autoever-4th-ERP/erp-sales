@@ -37,7 +37,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 // 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
-@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려·출고 API")
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려·출고·도착 확인 API")
 @RequestMapping("/api/v1/sales-orders")
 public interface SalesOrderApi {
 
@@ -548,6 +548,55 @@ public interface SalesOrderApi {
                             examples = @ExampleObject(value = SHIP_REQUEST)))
             @Valid @RequestBody SalesOrderShipRequest request);
 
+    @Operation(summary = "지점 발주 요청서 도착 확인", description = """
+            본사에서 출고한 요청서의 물품이 지점에 도착했음을 확인합니다. 상태가 `RECEIVED`(도착)가 됩니다.
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF (자기 지점 요청서만)
+
+            **동작 규칙**
+            - `SHIPPED`(배송 중)만 도착 확인할 수 있습니다.
+            - 요청한 수량 전부를 받은 것으로 보고(전량 수령), 그만큼 지점 창고 재고를 늘립니다.
+            - 수령자는 **처음 도착 확인을 누른** 로그인 사용자, 수령 시각은 그 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 요청서가 바뀌었으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 도착 확인을 끝냈으면 `409 SALES_ORDER_INVALID_STATUS`입니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `SHIPPED`로 남습니다. 다시 도착 확인하면(다른 직원이어도, 같은 `version`이어도) 처음 확인한 사람으로 지점 입고를 요청하므로, 재고는 한 번만 늘고 수령자도 Inventory 입고 이력과 같습니다.
+            - 출고 기록과 맞지 않아 지점 재고에 반영할 수 없으면 `409 SALES_ORDER_ARRIVAL_REJECTED`입니다.
+            - 다른 지점의 요청서는 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "도착 확인 성공 (도착한 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = RECEIVE_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "`version` 누락",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "도착 확인할 수 없는 상태, 화면을 연 뒤 요청서가 바뀜 (`version` 불일치), 출고 기록과 맞지 않음",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "배송 중이 아님", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION),
+                            @ExampleObject(name = "출고 기록과 맞지 않음", value = SALES_ORDER_ARRIVAL_REJECTED)
+                    }))
+    @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `SHIPPED`로 남음, 다시 도착 확인)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PostMapping("/{soNumber}/receive")
+    ApiResult<SalesOrderDetailResponse> receiveSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderReceiveRequest.class),
+                            examples = @ExampleObject(value = RECEIVE_REQUEST)))
+            @Valid @RequestBody SalesOrderReceiveRequest request);
+
     // 요청 예시
     String CREATE_REQUEST = """
             {
@@ -591,6 +640,11 @@ public interface SalesOrderApi {
               "version": 3
             }""";
 
+    String RECEIVE_REQUEST = """
+            {
+              "version": 5
+            }""";
+
     // 응답 예시
     String CREATE_RESPONSE = """
             {
@@ -622,6 +676,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
                 "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -661,6 +718,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
                 "version": 0,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -700,6 +760,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
                 "version": 2,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -739,6 +802,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
                 "version": 3,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -778,6 +844,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
                 "version": 1,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
@@ -817,7 +886,52 @@ public interface SalesOrderApi {
                 "shippedBy": "HQ003",
                 "shippedByName": "최민수",
                 "shippedAt": "2026-12-10T09:00:00",
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
                 "version": 4,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                ]
+              },
+              "error": null
+            }""";
+
+    String RECEIVE_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "RECEIVED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "approvedBy": "HQ002",
+                "approvedByName": "박철수",
+                "approvedAt": "2026-12-09T15:00:00",
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
+                "fromWarehouseCode": "WH-HQ-001",
+                "shippedBy": "HQ003",
+                "shippedByName": "최민수",
+                "shippedAt": "2026-12-10T09:00:00",
+                "receivedBy": "BR001",
+                "receivedByName": "이상철",
+                "receivedAt": "2026-12-11T10:00:00",
+                "version": 6,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
@@ -1026,6 +1140,16 @@ public interface SalesOrderApi {
               "error": {
                 "code": "SALES_ORDER_STILL_APPROVING",
                 "message": "재고가 부족하거나 창고를 쓸 수 없어 승인하지 못했습니다. 같은 요청서의 다른 승인 요청이 아직 처리 중이거나 결과를 알 수 없어 승인 처리 중으로 남겨 두었습니다. 잠시 후 상태를 확인하고, 승인 처리 중이면 재고가 채워진 뒤 다시 승인해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_ARRIVAL_REJECTED = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_ARRIVAL_REJECTED",
+                "message": "출고 기록과 맞지 않아 지점 재고에 반영하지 못했습니다. 관리자에게 문의해 주세요."
               }
             }""";
 }
