@@ -15,7 +15,7 @@ public record SalesOrderDetailResponse(
         String soNumber,
         @Schema(description = "요청 지점 코드 (지점 창고 코드)", example = "WH-BR-001")
         String branchCode,
-        @Schema(description = "상태 (DRAFT: 작성 중, REQUESTED: 승인 대기, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착, CANCELLED: 취소)", example = "REQUESTED")
+        @Schema(description = "상태 (DRAFT: 작성 중, REQUESTED: 승인 대기, APPROVING: 승인 처리 중, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착, CANCELLED: 취소)", example = "REQUESTED")
         SalesOrderStatus status,
         @Schema(description = "긴급 요청서 여부 (긴급 품목이 하나라도 있으면 true)", example = "true")
         boolean urgent,
@@ -55,37 +55,52 @@ public record SalesOrderDetailResponse(
         LocalDateTime rejectedAt,
         @Schema(description = "반려 사유 (반려 전에는 null)", example = "본사 재고 부족으로 다음 주에 다시 요청해 주세요", nullable = true)
         String rejectReason,
+        @Schema(description = "출고 본사 창고 코드 (승인할 때 재고를 잡은 창고, 승인 처리 전에는 null)", example = "WH-HQ-001", nullable = true)
+        String fromWarehouseCode,
+        @Schema(description = "출고자 사번 (처음 출고를 누른 사람, 출고 전에는 null)", example = "HQ003", nullable = true)
+        String shippedBy,
+        @Schema(description = "출고자 이름 (출고 시점 이름, 출고 전에는 null)", example = "최민수", nullable = true)
+        String shippedByName,
+        @Schema(description = "출고 시각 (처음 출고를 누른 시각, 출고 전에는 null)", example = "2026-12-12T09:00:00", nullable = true)
+        LocalDateTime shippedAt,
         @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
         Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
         List<SalesOrderLineResponse> lines
 ) {
 
-    public static SalesOrderDetailResponse from(SalesOrder salesOrder) {
-        return new SalesOrderDetailResponse(
-                salesOrder.getSoNumber(),
-                salesOrder.getBranchCode(),
-                salesOrder.getStatus(),
-                salesOrder.isUrgent(),
-                salesOrder.getNote(),
-                salesOrder.getRequestedBy(),
-                salesOrder.getRequestedByName(),
-                salesOrder.getRequestedAt(),
-                salesOrder.getRequestedDeliveryDate(),
-                salesOrder.getTotalQuantity(),
-                salesOrder.getTotalAmount(),
-                salesOrder.getCancelledBy(),
-                salesOrder.getCancelledByName(),
-                salesOrder.getCancelledAt(),
-                salesOrder.getCancelReason(),
-                salesOrder.getApprovedBy(),
-                salesOrder.getApprovedByName(),
-                salesOrder.getApprovedAt(),
-                salesOrder.getRejectedBy(),
-                salesOrder.getRejectedByName(),
-                salesOrder.getRejectedAt(),
-                salesOrder.getRejectReason(),
-                salesOrder.getVersion(),
-                salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
-    }
+        public static SalesOrderDetailResponse from(SalesOrder salesOrder) {
+                // 출고를 시작했지만 재고 확정 전(APPROVED)이면 출고자를 보여 주지 않는다
+                boolean shipped = salesOrder.getStatus() == SalesOrderStatus.SHIPPED
+                        || salesOrder.getStatus() == SalesOrderStatus.RECEIVED;
+                return new SalesOrderDetailResponse(
+                        salesOrder.getSoNumber(),
+                        salesOrder.getBranchCode(),
+                        salesOrder.getStatus(),
+                        salesOrder.isUrgent(),
+                        salesOrder.getNote(),
+                        salesOrder.getRequestedBy(),
+                        salesOrder.getRequestedByName(),
+                        salesOrder.getRequestedAt(),
+                        salesOrder.getRequestedDeliveryDate(),
+                        salesOrder.getTotalQuantity(),
+                        salesOrder.getTotalAmount(),
+                        salesOrder.getCancelledBy(),
+                        salesOrder.getCancelledByName(),
+                        salesOrder.getCancelledAt(),
+                        salesOrder.getCancelReason(),
+                        salesOrder.getApprovedBy(),
+                        salesOrder.getApprovedByName(),
+                        salesOrder.getApprovedAt(),
+                        salesOrder.getRejectedBy(),
+                        salesOrder.getRejectedByName(),
+                        salesOrder.getRejectedAt(),
+                        salesOrder.getRejectReason(),
+                        salesOrder.getFromWarehouseCode(),
+                        shipped ? salesOrder.getShippedBy() : null,
+                        shipped ? salesOrder.getShippedByName() : null,
+                        shipped ? salesOrder.getShippedAt() : null,
+                        salesOrder.getVersion(),
+                        salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
+        }
 }

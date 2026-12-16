@@ -1,5 +1,7 @@
 package erp.sales.salesorder;
 
+import erp.sales.client.inventory.InventoryClient;
+import erp.sales.client.inventory.ReservationItem;
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
 import erp.sales.common.auth.AuthUser;
@@ -24,7 +26,10 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -71,7 +76,7 @@ public class SalesOrderService {
     // 새 상태가 생기면 기본 목록에 넣을지 여기서 정한다
     // 작성 중(DRAFT)·취소(CANCELLED)도 직접 골랐을 때만 (이슈 #11)
     private static final List<SalesOrderStatus> DEFAULT_STATUSES = List.of(
-            SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVED,
+            SalesOrderStatus.REQUESTED, SalesOrderStatus.APPROVING, SalesOrderStatus.APPROVED,
             SalesOrderStatus.SHIPPED, SalesOrderStatus.RECEIVED);
 
     // 목록 페이지 크기 (화면 SO-01·SO-04 선택지)
@@ -84,10 +89,13 @@ public class SalesOrderService {
     // 생성자 주입
     private final SalesOrderRepository salesOrderRepository;
     private final ItemClient itemClient;
+    private final InventoryClient inventoryClient;
     // 현재 시각 (테스트에서 날짜를 고정할 수 있게 주입받는다)
     private final Clock clock;
     // 요청서 버전을 바로 올리는 잠금에 쓴다 (수정·제출·취소 응답에 새 버전을 담기 위해)
     private final EntityManager entityManager;
+    // 승인을 여러 트랜잭션으로 나눠 실행할 때 쓴다 (Inventory 호출을 트랜잭션 밖에서 하기 위해)
+    private final PlatformTransactionManager transactionManager;
 
     // 요청서 작성: 바로 REQUESTED로 저장하고, 품목의 부품명·단가는 지금 Item 값을 복사한다
     // 요청 지점·요청자는 로그인 사용자에서 정한다 (지점 코드가 없는 지점 계정이면 403)
@@ -205,13 +213,124 @@ public class SalesOrderService {
         return SalesOrderDetailResponse.from(salesOrder);
     }
 
-    // 승인: REQUESTED → APPROVED (승인자는 로그인 사용자, 승인 시각은 지금)
-    @Transactional
+    // 승인: REQUESTED → APPROVING → APPROVED (승인자는 로그인 사용자, 승인 시각은 지금)
+    // Inventory 재고 예약을 DB 트랜잭션 밖에서 부르려고 단계마다 트랜잭션을 나눈다
+    // 예약 결과를 모르면(503) APPROVING으로 남겨 지점 취소·반려를 막고, 다시 승인하면 같은 요청 번호로 예약한다
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderDetailResponse approveSalesOrder(String soNumber, AuthUser user) {
-        SalesOrder salesOrder = findForReview(soNumber);
-        salesOrder.approve(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
-        salesOrderRepository.flush();
-        return SalesOrderDetailResponse.from(salesOrder);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+
+        // 0. 상태를 확인한다 (승인 대기·승인 처리 중이 아니면 Inventory를 부르기 전에 409)
+        //    승인 대기면 재고를 잡을 지점의 공급 본사 창고를 찾고, 승인 처리 중이면 처음 정한 창고를 그대로 쓴다
+        String branchCode = transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            if (salesOrder.getStatus() == SalesOrderStatus.APPROVING) {
+                return null;
+            }
+            if (salesOrder.getStatus() != SalesOrderStatus.REQUESTED) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+            }
+            return salesOrder.getBranchCode();
+        });
+        String supplyWarehouseCode = branchCode == null ? null : inventoryClient.findSupplyWarehouseCode(branchCode);
+
+        // 1. 승인 처리 중으로 바꾸고 결과를 기다리는 시도를 하나 늘린 뒤, Inventory에 보낼 내용을 꺼내 둔다
+        ApprovingAttempt attempt = transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            // 0단계 뒤에 다른 승인 시도가 예약 거절로 승인 대기로 되돌렸으면, 창고를 찾지 않았으므로 다시 승인하게 한다
+            if (salesOrder.getStatus() == SalesOrderStatus.REQUESTED && supplyWarehouseCode == null) {
+                throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+            }
+            salesOrder.startApproving(supplyWarehouseCode);
+            salesOrderRepository.flush();
+            return new ApprovingAttempt(salesOrder.getFromWarehouseCode(), toReservationItems(salesOrder));
+        });
+
+        // 2. 재고 예약 (요청 번호를 예약 번호로 보내므로 다시 요청해도 Inventory는 한 번만 잡는다)
+        Long reservationId;
+        try {
+            reservationId = inventoryClient.reserve(soNumber, attempt.fromWarehouseCode(), user.employeeNumber(),
+                    attempt.items());
+        } catch (RuntimeException e) {
+            // 거절(재고 부족·창고 사용 중지·해제된 예약)은 이번 요청이 처리된 그 순간 재고가 잡혀 있지 않았다는 뜻일 뿐이다
+            // 아직 결과를 기다리는 다른 시도나 결과를 모르고 끝난 시도의 요청이 나중에 재고를 잡을 수 있으므로,
+            // 그런 시도가 하나도 없을 때만 승인 대기로 되돌린다 (요청서가 시도 기록으로 판단)
+            // 그 밖의 실패(503 등)는 재고가 이미 잡혔을 수 있으므로 결과를 모르는 시도로 남긴다
+            if (e instanceof BusinessException rejected && isRejectedByInventory(rejected)) {
+                boolean released = rejected.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
+                SalesOrderStatus after = transaction.execute(status -> {
+                    SalesOrder salesOrder = findForReview(soNumber);
+                    salesOrder.finishApprovalRejected(released);
+                    return salesOrder.getStatus();
+                });
+                // 거절됐지만 다른 시도 때문에 되돌리지 못했으면, 승인 처리 중으로 남았다는 것을 따로 알린다
+                if (after == SalesOrderStatus.APPROVING) {
+                    throw new BusinessException(ErrorCode.SALES_ORDER_STILL_APPROVING);
+                }
+            } else {
+                transaction.executeWithoutResult(status -> findForReview(soNumber).finishApprovalUnknown());
+            }
+            throw e;
+        }
+
+        // 3. 승인 완료
+        //    예약 성공은 어느 시도의 것이든 이 요청 번호의 재고가 잡혔다는 뜻이므로 그대로 반영하고,
+        //    다른 시도가 먼저 승인했으면 승인된 상세를 돌려준다
+        return transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            if (salesOrder.getStatus() != SalesOrderStatus.APPROVED) {
+                salesOrder.approve(reservationId, user.employeeNumber(), user.name(),
+                        LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+                salesOrderRepository.flush();
+            }
+            return SalesOrderDetailResponse.from(salesOrder);
+        });
+    }
+
+    // 출고: APPROVED → SHIPPED
+    // 승인할 때 잡은 재고 예약을 Inventory에서 확정해 본사 창고 재고를 실제로 뺀다
+    // 확정 결과를 모르고 끝나 다른 직원이 다시 출고해도 두 서비스의 출고자가 같도록,
+    // 처음 출고를 누른 사람·시각을 먼저 저장하고 Inventory에는 매번 그 사람으로 확정을 요청한다
+    // 출고 대기에서는 출고 말고 갈 상태가 없어 중간 상태 없이 APPROVED로 두고 다시 출고하면 된다
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, AuthUser user) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+
+        // 1. 처음 출고하는 사람·시각을 저장하고, Inventory에 보낼 예약 ID와 출고자를 꺼내 둔다
+        ShippingAttempt attempt = transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            // 이미 출고를 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 출고할 때는 화면 버전을 비교하지 않는다
+            if (!salesOrder.isShippingStarted() && !salesOrder.getVersion().equals(version)) {
+                throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+            }
+
+            // Inventory를 부르기 전에 상태와 예약부터 확인한다
+            // (재고 예약을 도입하기 전에 승인된 요청서는 예약 ID가 없어 출고할 수 없다)
+            if (salesOrder.getStatus() != SalesOrderStatus.APPROVED) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+            }
+            if (salesOrder.getReservationId() == null) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+            }
+
+            salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+            salesOrderRepository.flush();
+            return new ShippingAttempt(salesOrder.getReservationId(), salesOrder.getShippedBy());
+        });
+
+        // 2. 재고 확정 (이미 확정된 예약이면 Inventory는 다시 빼지 않고 성공을 돌려준다)
+        //    실패하면 APPROVED로 남고, 다시 출고하면 처음 출고자로 확정을 요청한다
+        inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+
+        // 3. 출고 완료 (다른 시도가 먼저 출고했으면 출고된 상세를 돌려준다)
+        return transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            if (salesOrder.getStatus() != SalesOrderStatus.SHIPPED) {
+                salesOrder.ship();
+                salesOrderRepository.flush();
+            }
+            return SalesOrderDetailResponse.from(salesOrder);
+        });
     }
 
     // 반려: REQUESTED → REJECTED (반려자는 로그인 사용자, 반려 시각은 지금, 사유는 요청에서)
@@ -272,6 +391,20 @@ public class SalesOrderService {
         }
         entityManager.lock(salesOrder, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
         return salesOrder;
+    }
+
+    // Inventory가 예약을 확실히 거절했는지 (재고 부족, 창고 사용 중지, 이미 해제된 예약 → 재고가 잡히지 않았다)
+    private boolean isRejectedByInventory(BusinessException e) {
+        return e.getErrorCode() == ErrorCode.SALES_ORDER_INSUFFICIENT_STOCK
+                || e.getErrorCode() == ErrorCode.INVALID_SUPPLY_WAREHOUSE
+                || e.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
+    }
+
+    // 요청서 품목 → Inventory 예약 품목 (부품 코드, 수량)
+    private List<ReservationItem> toReservationItems(SalesOrder salesOrder) {
+        return salesOrder.getLines().stream()
+                .map(line -> new ReservationItem(line.getSku(), line.getQuantity()))
+                .toList();
     }
 
     // 승인·반려할 요청서 (본사 전용이라 지점 범위는 보지 않고, 임시저장은 본사에 없는 것과 같게 404)
@@ -435,5 +568,13 @@ public class SalesOrderService {
 
     // 요청일 기간 (시작 시각 포함, 끝 시각 제외)
     private record RequestedPeriod(LocalDateTime start, LocalDateTime end) {
+    }
+
+    // 승인 한 번의 시도: 재고를 잡을 본사 창고, 예약할 품목
+    private record ApprovingAttempt(String fromWarehouseCode, List<ReservationItem> items) {
+    }
+
+    // 출고 한 번의 시도: 확정할 예약 ID, 처음 출고자 사번
+    private record ShippingAttempt(Long reservationId, String shippedBy) {
     }
 }

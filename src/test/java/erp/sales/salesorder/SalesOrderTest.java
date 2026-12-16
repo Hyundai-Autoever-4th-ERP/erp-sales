@@ -318,14 +318,59 @@ class SalesOrderTest {
     }
 
     @Test
-    @DisplayName("승인 대기 요청서를 승인하면 APPROVED가 되고 승인 정보가 남는다")
+    @DisplayName("승인을 시작하면 APPROVING이 되고 재고를 잡을 본사 창고가 정해진다")
+    void startApproving() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        salesOrder.startApproving("WH-HQ-001");
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
+        assertThat(salesOrder.getFromWarehouseCode()).isEqualTo("WH-HQ-001");
+        assertThat(salesOrder.getReservationId()).isNull();
+        assertThat(salesOrder.getApprovedBy()).isNull();
+    }
+
+    @Test
+    @DisplayName("승인 처리 중에 다시 승인을 시작하면 처음 정한 창고 그대로 APPROVING에 남는다")
+    void startApproving_again() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.startApproving("WH-HQ-002");
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
+        assertThat(salesOrder.getFromWarehouseCode()).isEqualTo("WH-HQ-001");
+    }
+
+    @Test
+    @DisplayName("작성 중·승인·반려·취소된 요청서는 승인을 시작할 수 없다")
+    void startApproving_invalidStatus() {
+        SalesOrder draft = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder approved = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        SalesOrder rejected = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        rejected.reject("HQ002", "박철수", NOW, "재고 부족");
+        SalesOrder cancelled = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        cancelled.cancel("BR001", "이상철", NOW, "중복 요청");
+
+        for (SalesOrder salesOrder : List.of(draft, approved, rejected, cancelled)) {
+            SalesOrderStatus before = salesOrder.getStatus();
+            assertError(() -> salesOrder.startApproving("WH-HQ-001"), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertThat(salesOrder.getStatus()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    @DisplayName("승인 처리 중인 요청서를 승인하면 APPROVED가 되고 예약 ID와 승인 정보가 남는다")
     void approve() {
         SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
         LocalDateTime approvedAt = NOW.plusHours(1);
 
-        salesOrder.approve("HQ002", "박철수", approvedAt);
+        salesOrder.approve(7L, "HQ002", "박철수", approvedAt);
 
         assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(salesOrder.getFromWarehouseCode()).isEqualTo("WH-HQ-001");
+        assertThat(salesOrder.getReservationId()).isEqualTo(7L);
         assertThat(salesOrder.getApprovedBy()).isEqualTo("HQ002");
         assertThat(salesOrder.getApprovedByName()).isEqualTo("박철수");
         assertThat(salesOrder.getApprovedAt()).isEqualTo(approvedAt);
@@ -333,22 +378,140 @@ class SalesOrderTest {
     }
 
     @Test
-    @DisplayName("작성 중인 요청서는 승인할 수 없다")
-    void approve_draft() {
-        SalesOrder salesOrder = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+    @DisplayName("승인을 시작하지 않은 요청서는 바로 승인할 수 없다")
+    void approve_notApproving() {
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder draft = draft(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
 
-        assertError(() -> salesOrder.approve("HQ002", "박철수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
-        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.DRAFT);
+        assertError(() -> requested.approve(7L, "HQ002", "박철수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertError(() -> draft.approve(7L, "HQ002", "박철수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(requested.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(draft.getStatus()).isEqualTo(SalesOrderStatus.DRAFT);
     }
 
     @Test
     @DisplayName("이미 승인한 요청서는 다시 승인하거나 반려할 수 없다")
     void approve_alreadyApproved() {
-        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
-        salesOrder.approve("HQ002", "박철수", NOW);
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
 
-        assertError(() -> salesOrder.approve("HQ002", "박철수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertError(() -> salesOrder.approve(8L, "HQ002", "박철수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
         assertError(() -> salesOrder.reject("HQ002", "박철수", NOW, "재고 부족"), ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getReservationId()).isEqualTo(7L);
+    }
+
+    @Test
+    @DisplayName("승인을 시작할 때마다 결과를 기다리는 시도가 하나씩 늘고, 승인 대기에서 시작하면 시도 기록을 새로 시작한다")
+    void startApproving_countsPendingAttempts() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        salesOrder.startApproving("WH-HQ-001");
+        assertThat(salesOrder.getApprovalPending()).isEqualTo(1);
+        assertThat(salesOrder.isApprovalUnknown()).isFalse();
+
+        salesOrder.startApproving("WH-HQ-001");
+        assertThat(salesOrder.getApprovalPending()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("하나뿐인 시도가 거절되면 승인 대기로 돌아가고 창고·시도 기록이 지워져 취소할 수 있다")
+    void finishApprovalRejected_onlyAttempt() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(false);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(salesOrder.getFromWarehouseCode()).isNull();
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        salesOrder.cancel("BR001", "이상철", NOW, "중복 요청");
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("두 시도가 모두 거절되면 첫 거절에서는 승인 처리 중으로 남고, 마지막 거절에서 승인 대기로 돌아간다")
+    void finishApprovalRejected_allAttemptsRejected() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(false);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
+        assertThat(salesOrder.getApprovalPending()).isEqualTo(1);
+
+        salesOrder.finishApprovalRejected(false);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("결과를 모르고 끝난 시도가 있었으면 나중 시도가 거절돼도 승인 처리 중으로 남는다")
+    void finishApprovalRejected_afterUnknown() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.finishApprovalUnknown();
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(false);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
+        assertThat(salesOrder.isApprovalUnknown()).isTrue();
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        assertThat(salesOrder.getFromWarehouseCode()).isEqualTo("WH-HQ-001");
+    }
+
+    @Test
+    @DisplayName("해제된 예약으로 거절되면 다른 시도가 진행 중이거나 결과를 몰라도 승인 대기로 돌아간다")
+    void finishApprovalRejected_reservationReleased() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.finishApprovalUnknown();
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(true);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        assertThat(salesOrder.isApprovalUnknown()).isFalse();
+    }
+
+    @Test
+    @DisplayName("승인 처리 중이 아니면 시도가 끝나도 아무것도 바뀌지 않는다")
+    void finishApproval_notApproving() {
+        SalesOrder approved = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        approved.finishApprovalRejected(true);
+        approved.finishApprovalUnknown();
+        requested.finishApprovalRejected(false);
+
+        assertThat(approved.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(approved.isApprovalUnknown()).isFalse();
+        assertThat(requested.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("승인되면 시도 기록이 지워진다")
+    void approve_clearsAttempts() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.finishApprovalUnknown();
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.approve(7L, "HQ002", "박철수", NOW);
+
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        assertThat(salesOrder.isApprovalUnknown()).isFalse();
+    }
+
+    @Test
+    @DisplayName("승인 처리 중인 요청서는 지점이 취소하거나 본사가 반려할 수 없다")
+    void cancelAndReject_approving() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+
+        assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_APPROVING);
+        assertError(() -> salesOrder.reject("HQ002", "박철수", NOW, "재고 부족"), ErrorCode.SALES_ORDER_APPROVING);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
     }
 
     @Test
@@ -390,8 +553,71 @@ class SalesOrderTest {
     @Test
     @DisplayName("승인된 요청서는 지점이 취소할 수 없다")
     void cancel_afterApproved() {
-        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
-        salesOrder.approve("HQ002", "박철수", NOW);
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+
+        assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
+    }
+
+    @Test
+    @DisplayName("승인된 요청서를 출고하면 SHIPPED가 되고 출고를 시작한 사람·시각이 남는다")
+    void ship() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        LocalDateTime shippedAt = NOW.plusDays(1);
+
+        salesOrder.startShipping("HQ003", "최민수", shippedAt);
+        salesOrder.ship();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+        assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
+        assertThat(salesOrder.getShippedByName()).isEqualTo("최민수");
+        assertThat(salesOrder.getShippedAt()).isEqualTo(shippedAt);
+        assertThat(salesOrder.getReservationId()).isEqualTo(7L);
+    }
+
+    @Test
+    @DisplayName("승인 대기·승인 처리 중·이미 출고된 요청서는 출고할 수 없다")
+    void ship_notApproved() {
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder approving = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        approving.startApproving("WH-HQ-001");
+        SalesOrder shipped = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+
+        for (SalesOrder salesOrder : List.of(requested, approving, shipped)) {
+            SalesOrderStatus before = salesOrder.getStatus();
+            assertError(() -> salesOrder.startShipping("HQ003", "최민수", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(salesOrder::ship, ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertThat(salesOrder.getStatus()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    @DisplayName("이미 출고를 시작했으면 다른 직원이 다시 시작해도 처음 출고자·시각이 남는다")
+    void startShipping_again() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startShipping("HQ003", "최민수", NOW);
+
+        salesOrder.startShipping("HQ004", "김재고", NOW.plusMinutes(5));
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(salesOrder.isShippingStarted()).isTrue();
+        assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
+        assertThat(salesOrder.getShippedByName()).isEqualTo("최민수");
+        assertThat(salesOrder.getShippedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("출고를 시작하지 않은 요청서는 바로 출고 완료할 수 없다")
+    void ship_notStarted() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+
+        assertError(salesOrder::ship, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("출고된 요청서는 지점이 취소할 수 없다")
+    void cancel_afterShipped() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
 
         assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
     }
@@ -403,6 +629,18 @@ class SalesOrderTest {
     private SalesOrder request(LocalDate requestedDeliveryDate, List<RequestLine> lines) {
         return SalesOrder.request("SO-2026-0001", "WH-BR-001", "급함", "BR001", "이상철", NOW,
                 requestedDeliveryDate, lines);
+    }
+
+    private SalesOrder approved(SalesOrder salesOrder) {
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.approve(7L, "HQ002", "박철수", NOW);
+        return salesOrder;
+    }
+
+    private SalesOrder shipped(SalesOrder salesOrder) {
+        salesOrder.startShipping("HQ003", "최민수", NOW);
+        salesOrder.ship();
+        return salesOrder;
     }
 
     private RequestLine line(String sku, String name, String unitPrice, int quantity) {

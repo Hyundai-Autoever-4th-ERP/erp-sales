@@ -85,6 +85,27 @@ public class SalesOrder {
 
     private LocalDateTime approvedAt;
 
+    // 재고를 잡은 본사 창고 코드 (승인을 시작할 때 지점의 공급 창고로 정한다, 승인 처리 전에는 null)
+    private String fromWarehouseCode;
+
+    // Inventory 재고 예약 ID (예약이 끝나 승인되면 채운다, 승인 전에는 null)
+    private Long reservationId;
+
+    // 승인 처리 중에 Inventory 예약 요청을 보내고 결과를 기다리는 시도 수
+    @Column(nullable = false)
+    private int approvalPending;
+
+    // 승인 처리 중에 결과를 모르고(503) 끝난 시도가 있었는지 (그 요청이 늦게 도착해 재고를 잡을 수 있다)
+    @Column(nullable = false)
+    private boolean approvalUnknown;
+
+    // 출고자 사번, 출고 시점 이름, 출고 시각 (출고 전에는 null)
+    private String shippedBy;
+
+    private String shippedByName;
+
+    private LocalDateTime shippedAt;
+
     // 반려자 사번, 반려 시점 이름, 반려 시각, 반려 사유 (반려 전에는 null)
     private String rejectedBy;
 
@@ -175,9 +196,13 @@ public class SalesOrder {
     }
 
     // 취소: 승인 전(DRAFT, REQUESTED)인 요청서만 취소할 수 있고, 취소 사유는 반드시 남긴다
+    // 승인 처리 중(APPROVING)이면 재고가 이미 잡혔을 수 있어서 취소할 수 없다
     public void cancel(String cancelledBy, String cancelledByName, LocalDateTime cancelledAt, String cancelReason) {
         if (cancelReason == null || cancelReason.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (status == SalesOrderStatus.APPROVING) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_APPROVING);
         }
         if (status != SalesOrderStatus.DRAFT && status != SalesOrderStatus.REQUESTED) {
             throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
@@ -189,10 +214,57 @@ public class SalesOrder {
         this.cancelReason = cancelReason;
     }
 
-    // 승인: 승인 대기(REQUESTED) → 승인(APPROVED). 재고는 승인할 때가 아니라 출고할 때 확인한다
-    public void approve(String approvedBy, String approvedByName, LocalDateTime approvedAt) {
-        requireStatus(SalesOrderStatus.REQUESTED);
+    // 승인 시작: 승인 대기(REQUESTED) → 승인 처리 중(APPROVING), 재고를 잡을 본사 창고를 정하고 시도 기록을 새로 시작한다
+    // 이미 승인 처리 중이면 처음 정한 창고 그대로 둔다 (예약 결과를 몰라 남은 요청서를 다시 승인할 때)
+    // 어느 쪽이든 결과를 기다리는 시도를 하나 늘린다
+    public void startApproving(String fromWarehouseCode) {
+        if (status == SalesOrderStatus.REQUESTED) {
+            this.status = SalesOrderStatus.APPROVING;
+            this.fromWarehouseCode = fromWarehouseCode;
+            this.approvalPending = 0;
+            this.approvalUnknown = false;
+        } else {
+            requireStatus(SalesOrderStatus.APPROVING);
+        }
+        this.approvalPending++;
+    }
+
+    // 승인 시도가 거절(재고 부족·창고 사용 중지·해제된 예약)로 끝남
+    // 결과를 기다리는 시도가 더 없고 결과를 모르고 끝난 시도도 없었으면 승인 대기(REQUESTED)로 되돌린다
+    // 해제된 예약은 같은 요청 번호로 더 이상 재고를 잡을 수 없으므로 다른 시도와 상관없이 바로 되돌린다
+    // 승인 처리 중이 아니면(다른 시도가 먼저 끝냄) 아무것도 바꾸지 않는다
+    public void finishApprovalRejected(boolean reservationReleased) {
+        if (status != SalesOrderStatus.APPROVING) {
+            return;
+        }
+        this.approvalPending = Math.max(0, approvalPending - 1);
+        if (!reservationReleased && (approvalPending > 0 || approvalUnknown)) {
+            return;
+        }
+        this.status = SalesOrderStatus.REQUESTED;
+        this.fromWarehouseCode = null;
+        this.approvalPending = 0;
+        this.approvalUnknown = false;
+    }
+
+    // 승인 시도가 결과를 모르고(503) 끝남: 그 요청이 늦게 도착해 재고를 잡을 수 있으므로 기억해 둔다
+    // 승인 처리 중이 아니면(다른 시도가 먼저 끝냄) 아무것도 바꾸지 않는다
+    public void finishApprovalUnknown() {
+        if (status != SalesOrderStatus.APPROVING) {
+            return;
+        }
+        this.approvalPending = Math.max(0, approvalPending - 1);
+        this.approvalUnknown = true;
+    }
+
+    // 승인: 승인 처리 중(APPROVING) → 승인(APPROVED), Inventory 재고 예약 ID를 남긴다
+    // 재고는 승인할 때 예약으로 잡아 두고, 출고할 때 예약을 확정해 실제로 뺀다
+    public void approve(Long reservationId, String approvedBy, String approvedByName, LocalDateTime approvedAt) {
+        requireStatus(SalesOrderStatus.APPROVING);
         this.status = SalesOrderStatus.APPROVED;
+        this.reservationId = reservationId;
+        this.approvalPending = 0;
+        this.approvalUnknown = false;
         this.approvedBy = approvedBy;
         this.approvedByName = approvedByName;
         this.approvedAt = approvedAt;
@@ -203,12 +275,41 @@ public class SalesOrder {
         if (rejectReason == null || rejectReason.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+        if (status == SalesOrderStatus.APPROVING) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_APPROVING);
+        }
         requireStatus(SalesOrderStatus.REQUESTED);
         this.status = SalesOrderStatus.REJECTED;
         this.rejectedBy = rejectedBy;
         this.rejectedByName = rejectedByName;
         this.rejectedAt = rejectedAt;
         this.rejectReason = rejectReason;
+    }
+
+    // 출고 시작: 승인(APPROVED) 상태에서 처음 출고를 누른 사람·시각을 남긴다
+    // 이미 출고를 시작했으면 처음 사람·시각을 그대로 둔다 (재고 확정 결과를 몰라 다른 직원이 다시 출고할 때)
+    public void startShipping(String shippedBy, String shippedByName, LocalDateTime shippedAt) {
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (this.shippedBy != null) {
+            return;
+        }
+        this.shippedBy = shippedBy;
+        this.shippedByName = shippedByName;
+        this.shippedAt = shippedAt;
+    }
+
+    // 이미 출고를 시작했는지 (처음 출고자가 남아 있는지)
+    public boolean isShippingStarted() {
+        return shippedBy != null;
+    }
+
+    // 출고: 승인(APPROVED) → 출고(SHIPPED, 배송 중). 출고자·출고 시각은 출고를 시작할 때 남긴 값
+    public void ship() {
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (!isShippingStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        this.status = SalesOrderStatus.SHIPPED;
     }
 
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다

@@ -13,7 +13,7 @@ public record SalesOrderSummaryResponse(
         String soNumber,
         @Schema(description = "요청 지점 코드", example = "WH-BR-001")
         String branchCode,
-        @Schema(description = "상태 (REQUESTED: 승인 대기, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착)", example = "REQUESTED")
+        @Schema(description = "상태 (REQUESTED: 승인 대기, APPROVING: 승인 처리 중, APPROVED: 출고 대기, REJECTED: 거절, SHIPPED: 배송 중, RECEIVED: 도착)", example = "REQUESTED")
         SalesOrderStatus status,
         @Schema(description = "긴급 요청서 여부", example = "true")
         boolean urgent,
