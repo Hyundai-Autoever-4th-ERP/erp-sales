@@ -201,6 +201,73 @@ class SalesOrderApproveIntegrationTest {
         reject("SO-APV-0002").andExpect(status().isOk());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"SALES_ORDER_INSUFFICIENT_STOCK", "INVALID_SUPPLY_WAREHOUSE"})
+    @DisplayName("승인 처리 중인 요청서를 다시 승인했는데 거절되면, 앞 시도의 요청이 늦게 재고를 잡을 수 있으므로 승인 처리 중으로 남고 반려·취소를 막는다")
+    void approve_retryRejected_keepsApproving(String errorCode) throws Exception {
+        given(inventoryClient.reserve(anyString(), anyString(), anyString(), anyList()))
+                .willThrow(new BusinessException(ErrorCode.valueOf(errorCode)));
+
+        approve("SO-APV-0003")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_STILL_APPROVING"));
+
+        assertThat(savedRow("SO-APV-0003"))
+                .containsEntry("status", "APPROVING")
+                .containsEntry("from_warehouse_code", "WH-HQ-001");
+        reject("SO-APV-0003")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_APPROVING"));
+        cancel("SO-APV-0003", version("SO-APV-0003"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_APPROVING"));
+    }
+
+    @Test
+    @DisplayName("다시 승인할 때 같은 요청 번호의 예약이 이미 해제됐다는 응답은 늦게 온 요청도 새로 잡지 못하므로 승인 대기로 되돌린다")
+    void approve_retryReservationReleased_revertsToRequested() throws Exception {
+        given(inventoryClient.reserve(anyString(), anyString(), anyString(), anyList()))
+                .willThrow(new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_RELEASED));
+
+        approve("SO-APV-0003")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_RESERVATION_RELEASED"));
+
+        assertThat(savedRow("SO-APV-0003")).containsEntry("status", "REQUESTED");
+        reject("SO-APV-0003").andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("첫 승인의 예약 요청이 도착하기 전에 재승인이 재고 부족으로 거절되면 승인 처리 중으로 남고, 첫 요청이 늦게 재고를 잡으면 승인된다")
+    void approve_retryRejectedBeforeFirstArrives_firstLateSuccessApproves() throws Exception {
+        CountDownLatch firstCalled = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        given(inventoryClient.reserve(anyString(), anyString(), anyString(), anyList()))
+                .willAnswer(invocation -> {
+                    firstCalled.countDown();
+                    releaseFirst.await(5, TimeUnit.SECONDS);
+                    return 7L;
+                })
+                .willThrow(new BusinessException(ErrorCode.SALES_ORDER_INSUFFICIENT_STOCK));
+
+        CompletableFuture<Integer> first = CompletableFuture.supplyAsync(() -> approveStatus("SO-APV-0002"));
+        assertThat(firstCalled.await(5, TimeUnit.SECONDS)).isTrue();
+
+        approve("SO-APV-0002")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_STILL_APPROVING"));
+        assertThat(savedRow("SO-APV-0002")).containsEntry("status", "APPROVING");
+        reject("SO-APV-0002")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_APPROVING"));
+        releaseFirst.countDown();
+
+        assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(200);
+        assertThat(savedRow("SO-APV-0002"))
+                .containsEntry("status", "APPROVED")
+                .containsEntry("reservation_id", 7L);
+    }
+
     @Test
     @DisplayName("예약 결과를 모르면 503이고 승인 처리 중으로 남아 지점 취소·본사 반려를 막고, 다시 승인하면 같은 창고로 예약해 승인된다")
     void approve_unknownResult_blocksCancel_retryApproves() throws Exception {

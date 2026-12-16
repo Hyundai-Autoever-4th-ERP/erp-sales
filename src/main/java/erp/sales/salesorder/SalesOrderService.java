@@ -236,16 +236,18 @@ public class SalesOrderService {
 
         // 1. 승인 처리 중으로 바꾸고, 이번 시도의 버전과 Inventory에 보낼 내용을 꺼내 둔다
         //    버전을 매번 올려서 다시 승인할 때마다 시도를 구분한다
+        //    잠근 행이 승인 대기면 이 시도가 승인 처리 중으로 바꾸는 첫 시도, 이미 승인 처리 중이면 결과를 모르는 앞 시도가 있는 재승인
         ApprovingAttempt attempt = transaction.execute(status -> {
             SalesOrder salesOrder = findForReview(soNumber);
             // 0단계 뒤에 다른 승인 시도가 예약 거절로 승인 대기로 되돌렸으면, 창고를 찾지 않았으므로 다시 승인하게 한다
             if (salesOrder.getStatus() == SalesOrderStatus.REQUESTED && supplyWarehouseCode == null) {
                 throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
             }
+            boolean first = salesOrder.getStatus() == SalesOrderStatus.REQUESTED;
             entityManager.lock(salesOrder, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
             salesOrder.startApproving(supplyWarehouseCode);
             salesOrderRepository.flush();
-            return new ApprovingAttempt(salesOrder.getVersion(), salesOrder.getFromWarehouseCode(),
+            return new ApprovingAttempt(salesOrder.getVersion(), first, salesOrder.getFromWarehouseCode(),
                     toReservationItems(salesOrder));
         });
 
@@ -255,17 +257,27 @@ public class SalesOrderService {
             reservationId = inventoryClient.reserve(soNumber, attempt.fromWarehouseCode(), user.employeeNumber(),
                     attempt.items());
         } catch (BusinessException e) {
-            // 재고 부족·창고 사용 중지로 거절됐으면 이번 시도로는 재고가 잡히지 않았으므로 승인 대기로 되돌린다
-            // 단, 그 사이 다른 승인 시도가 시작됐으면(버전이 바뀜) 그 시도의 결과를 모르므로 되돌리지 않는다
-            // 그 밖의 실패는 재고가 이미 잡혔을 수 있으므로 승인 처리 중으로 남긴다
+            // 거절(재고 부족·창고 사용 중지·해제된 예약)은 이번 요청이 처리된 그 순간 재고가 잡혀 있지 않았다는 뜻일 뿐이다
+            // 아직 Inventory에 도착하지 않은 앞 시도의 요청이 나중에 재고를 잡을 수 있으므로, 아래를 모두 만족할 때만 승인 대기로 되돌린다
+            // - 앞 시도가 없다: 이 시도가 첫 시도다 (해제된 예약은 같은 요청 번호의 예약 행이 이미 있어 늦게 온 요청도 새로 잡지 못하므로 예외)
+            // - 뒤 시도가 없다: 버전이 이 시도가 올린 그대로다
+            // 그 밖의 실패(503)는 재고가 이미 잡혔을 수 있으므로 승인 처리 중으로 남긴다
             if (isRejectedByInventory(e)) {
-                transaction.executeWithoutResult(status -> {
+                boolean definite = attempt.first() || e.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
+                boolean reverted = Boolean.TRUE.equals(transaction.execute(status -> {
                     SalesOrder salesOrder = findForReview(soNumber);
-                    if (salesOrder.getStatus() == SalesOrderStatus.APPROVING
+                    if (definite
+                            && salesOrder.getStatus() == SalesOrderStatus.APPROVING
                             && salesOrder.getVersion().equals(attempt.version())) {
                         salesOrder.cancelApproving();
+                        return true;
                     }
-                });
+                    return false;
+                }));
+                // 재승인이 거절됐는데 되돌리지 못했으면, 승인 처리 중으로 남았다는 것을 따로 알린다
+                if (!reverted && !definite) {
+                    throw new BusinessException(ErrorCode.SALES_ORDER_STILL_APPROVING);
+                }
             }
             throw e;
         }
@@ -547,7 +559,7 @@ public class SalesOrderService {
     private record RequestedPeriod(LocalDateTime start, LocalDateTime end) {
     }
 
-    // 승인 한 번의 시도: 1단계에서 올린 버전, 재고를 잡을 본사 창고, 예약할 품목
-    private record ApprovingAttempt(Long version, String fromWarehouseCode, List<ReservationItem> items) {
+    // 승인 한 번의 시도: 1단계에서 올린 버전, 첫 시도 여부, 재고를 잡을 본사 창고, 예약할 품목
+    private record ApprovingAttempt(Long version, boolean first, String fromWarehouseCode, List<ReservationItem> items) {
     }
 }

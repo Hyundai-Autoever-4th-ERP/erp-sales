@@ -415,6 +415,7 @@ public interface SalesOrderApi {
             - `REQUESTED`(승인 대기)와 `APPROVING`(승인 처리 중)만 승인할 수 있습니다.
             - 요청 지점의 공급 본사 창고에서 품목별 수량만큼 재고를 **예약**합니다. 예약한 재고는 다른 요청서가 가져갈 수 없고, 출고할 때 실제로 빠집니다.
             - 가용 재고가 부족하면 `409 SALES_ORDER_INSUFFICIENT_STOCK`, 지점이나 공급 창고가 사용 중이 아니면 `409 INVALID_SUPPLY_WAREHOUSE`이고 요청서는 `REQUESTED`로 남습니다. 반려하거나 재고가 채워진 뒤 다시 승인합니다.
+            - 단, `APPROVING`인 요청서를 다시 승인했는데 재고 부족·창고 사용 중지로 거절되면 `409 SALES_ORDER_STILL_APPROVING`이고 **`APPROVING`으로 남습니다.** 앞서 보낸 예약 요청이 늦게 도착해 재고를 잡을 수 있어서, 반려·지점 취소를 열지 않습니다. 재고가 채워진 뒤 다시 승인하면 승인됩니다.
             - 이 요청서의 재고 예약이 이미 해제됐으면 `409 SALES_ORDER_RESERVATION_RELEASED`이고 요청서는 `REQUESTED`로 남습니다. 다시 승인해도 같은 결과이므로 반려합니다.
             - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVING`으로 남습니다. 이때는 지점 취소·본사 반려가 막히고(`409 SALES_ORDER_APPROVING`), **다시 승인**하면 처음 정한 창고로 같은 예약을 확인해 승인됩니다. 재고는 한 번만 잡힙니다.
             - 승인자는 로그인 사용자, 승인 시각은 요청 시각(한국 시간)으로 기록되고, 상세 응답에 재고를 잡은 창고(`fromWarehouseCode`)와 함께 담깁니다.
@@ -429,7 +430,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "승인할 수 없는 상태 (이미 승인·반려·취소됨), 가용 재고 부족, 지점·공급 창고 사용 중지, 재고 예약이 이미 해제됨, 동시에 다른 승인이 상태를 되돌림",
+    @ApiResponse(responseCode = "409", description = "승인할 수 없는 상태 (이미 승인·반려·취소됨), 가용 재고 부족, 지점·공급 창고 사용 중지, 재고 예약이 이미 해제됨, 재승인이 거절돼 승인 처리 중으로 남음, 동시에 다른 승인이 상태를 되돌림",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
@@ -437,6 +438,7 @@ public interface SalesOrderApi {
                             @ExampleObject(name = "가용 재고 부족", value = SALES_ORDER_INSUFFICIENT_STOCK),
                             @ExampleObject(name = "창고 사용 중지", value = INVALID_SUPPLY_WAREHOUSE),
                             @ExampleObject(name = "재고 예약 해제됨", value = SALES_ORDER_RESERVATION_RELEASED),
+                            @ExampleObject(name = "재승인 거절, 승인 처리 중 유지", value = SALES_ORDER_STILL_APPROVING),
                             @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
                     }))
     @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `APPROVING`으로 남음, 다시 승인)",
@@ -1012,6 +1014,16 @@ public interface SalesOrderApi {
               "error": {
                 "code": "SALES_ORDER_RESERVATION_RELEASED",
                 "message": "이 요청서의 재고 예약이 이미 해제되어 승인할 수 없습니다. 반려해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_STILL_APPROVING = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_STILL_APPROVING",
+                "message": "재고가 부족하거나 창고를 쓸 수 없어 승인하지 못했습니다. 이전 승인 요청의 결과를 알 수 없어 승인 처리 중으로 남겨 두었으니, 재고가 채워진 뒤 다시 승인해 주세요."
               }
             }""";
 }
