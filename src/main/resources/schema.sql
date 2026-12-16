@@ -102,6 +102,11 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by VARCHAR(40);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by_name VARCHAR(100);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMP;
 
+-- 지점 도착 확인 정보 (도착 확인 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_at TIMESTAMP;
+
 -- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)
 CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);

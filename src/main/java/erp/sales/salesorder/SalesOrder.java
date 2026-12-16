@@ -106,6 +106,13 @@ public class SalesOrder {
 
     private LocalDateTime shippedAt;
 
+    // 수령자 사번, 수령 시점 이름, 수령 시각 (지점 도착 확인을 처음 누른 사람·시각, 도착 확인 전에는 null)
+    private String receivedBy;
+
+    private String receivedByName;
+
+    private LocalDateTime receivedAt;
+
     // 반려자 사번, 반려 시점 이름, 반려 시각, 반려 사유 (반려 전에는 null)
     private String rejectedBy;
 
@@ -310,6 +317,32 @@ public class SalesOrder {
             throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
         }
         this.status = SalesOrderStatus.SHIPPED;
+    }
+
+    // 도착 확인 시작: 출고(SHIPPED) 상태에서 처음 도착 확인을 누른 사람·시각을 남긴다
+    // 이미 시작했으면 처음 사람·시각을 그대로 둔다 (지점 재고 반영 결과를 몰라 다른 직원이 다시 확인할 때)
+    public void startReceiving(String receivedBy, String receivedByName, LocalDateTime receivedAt) {
+        requireStatus(SalesOrderStatus.SHIPPED);
+        if (this.receivedBy != null) {
+            return;
+        }
+        this.receivedBy = receivedBy;
+        this.receivedByName = receivedByName;
+        this.receivedAt = receivedAt;
+    }
+
+    // 이미 도착 확인을 시작했는지 (처음 수령자가 남아 있는지)
+    public boolean isReceivingStarted() {
+        return receivedBy != null;
+    }
+
+    // 도착 확인: 출고(SHIPPED) → 도착(RECEIVED). 수령자·수령 시각은 도착 확인을 시작할 때 남긴 값
+    public void receive() {
+        requireStatus(SalesOrderStatus.SHIPPED);
+        if (!isReceivingStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        this.status = SalesOrderStatus.RECEIVED;
     }
 
     // 품목은 밖에서 바꿀 수 없게 읽기 전용으로 내준다

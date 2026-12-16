@@ -622,6 +622,61 @@ class SalesOrderTest {
         assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
     }
 
+    @Test
+    @DisplayName("출고된 요청서를 지점이 도착 확인하면 RECEIVED가 되고 도착 확인을 시작한 사람·시각이 남는다")
+    void receive() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+        LocalDateTime receivedAt = NOW.plusDays(2);
+
+        salesOrder.startReceiving("BR002", "김지점", receivedAt);
+        salesOrder.receive();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getReceivedByName()).isEqualTo("김지점");
+        assertThat(salesOrder.getReceivedAt()).isEqualTo(receivedAt);
+        assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
+    }
+
+    @Test
+    @DisplayName("이미 도착 확인을 시작했으면 다른 직원이 다시 시작해도 처음 수령자·시각이 남는다")
+    void startReceiving_again() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+        salesOrder.startReceiving("BR002", "김지점", NOW);
+
+        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5));
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+        assertThat(salesOrder.isReceivingStarted()).isTrue();
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getReceivedByName()).isEqualTo("김지점");
+        assertThat(salesOrder.getReceivedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("승인 대기·출고 대기·이미 도착한 요청서는 도착 확인할 수 없다")
+    void receive_notShipped() {
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder approved = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        SalesOrder received = received(shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))))));
+
+        for (SalesOrder salesOrder : List.of(requested, approved, received)) {
+            SalesOrderStatus before = salesOrder.getStatus();
+            assertError(() -> salesOrder.startReceiving("BR002", "김지점", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(salesOrder::receive, ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertThat(salesOrder.getStatus()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    @DisplayName("도착 확인을 시작하지 않은 요청서는 바로 도착 완료할 수 없다")
+    void receive_notStarted() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+
+        assertError(salesOrder::receive, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+    }
+
     private SalesOrder request(List<RequestLine> lines) {
         return request(TODAY.plusDays(7), lines);
     }
@@ -640,6 +695,12 @@ class SalesOrderTest {
     private SalesOrder shipped(SalesOrder salesOrder) {
         salesOrder.startShipping("HQ003", "최민수", NOW);
         salesOrder.ship();
+        return salesOrder;
+    }
+
+    private SalesOrder received(SalesOrder salesOrder) {
+        salesOrder.startReceiving("BR002", "김지점", NOW);
+        salesOrder.receive();
         return salesOrder;
     }
 

@@ -63,6 +63,12 @@ public record SalesOrderDetailResponse(
         String shippedByName,
         @Schema(description = "출고 시각 (처음 출고를 누른 시각, 출고 전에는 null)", example = "2026-12-12T09:00:00", nullable = true)
         LocalDateTime shippedAt,
+        @Schema(description = "수령자 사번 (지점에서 처음 도착 확인을 누른 사람, 도착 전에는 null)", example = "BR001", nullable = true)
+        String receivedBy,
+        @Schema(description = "수령자 이름 (도착 확인 시점 이름, 도착 전에는 null)", example = "이상철", nullable = true)
+        String receivedByName,
+        @Schema(description = "수령 시각 (처음 도착 확인을 누른 시각, 도착 전에는 null)", example = "2026-12-13T10:00:00", nullable = true)
+        LocalDateTime receivedAt,
         @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
         Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
@@ -73,6 +79,8 @@ public record SalesOrderDetailResponse(
                 // 출고를 시작했지만 재고 확정 전(APPROVED)이면 출고자를 보여 주지 않는다
                 boolean shipped = salesOrder.getStatus() == SalesOrderStatus.SHIPPED
                         || salesOrder.getStatus() == SalesOrderStatus.RECEIVED;
+                // 도착 확인을 시작했지만 지점 재고 반영 전(SHIPPED)이면 수령자를 보여 주지 않는다
+                boolean received = salesOrder.getStatus() == SalesOrderStatus.RECEIVED;
                 return new SalesOrderDetailResponse(
                         salesOrder.getSoNumber(),
                         salesOrder.getBranchCode(),
@@ -100,6 +108,9 @@ public record SalesOrderDetailResponse(
                         shipped ? salesOrder.getShippedBy() : null,
                         shipped ? salesOrder.getShippedByName() : null,
                         shipped ? salesOrder.getShippedAt() : null,
+                        received ? salesOrder.getReceivedBy() : null,
+                        received ? salesOrder.getReceivedByName() : null,
+                        received ? salesOrder.getReceivedAt() : null,
                         salesOrder.getVersion(),
                         salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
         }
