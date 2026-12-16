@@ -43,6 +43,10 @@ class HttpInventoryClientTest {
     AtomicReference<String> confirmBody = new AtomicReference<>("");
     AtomicReference<String> receivedConfirmPath = new AtomicReference<>();
     AtomicReference<String> receivedConfirm = new AtomicReference<>();
+    AtomicInteger arrivalStatus = new AtomicInteger(201);
+    AtomicReference<String> arrivalBody = new AtomicReference<>("");
+    AtomicReference<String> receivedArrivalPath = new AtomicReference<>();
+    AtomicReference<String> receivedArrival = new AtomicReference<>();
 
     @BeforeEach
     void setUp() throws IOException {
@@ -60,6 +64,11 @@ class HttpInventoryClientTest {
             }
             receivedReservation.set(body);
             respond(exchange, reservationStatus.get(), reservationBody.get());
+        });
+        server.createContext("/internal/inventory/outbounds", exchange -> {
+            receivedArrivalPath.set(exchange.getRequestURI().getPath());
+            receivedArrival.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, arrivalStatus.get(), arrivalBody.get());
         });
         server.start();
         inventoryClient = new HttpInventoryClient(RestClient.builder(), "http://127.0.0.1:" + server.getAddress().getPort());
@@ -240,6 +249,63 @@ class HttpInventoryClientTest {
                     .isInstanceOf(BusinessException.class)
                     .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
         }
+    }
+
+    @Test
+    @DisplayName("지점 입고 201·200이면 성공으로 보고, 요청 번호 경로로 받는 지점 창고·수령자·받은 수량을 보낸다")
+    void receiveAtBranch() {
+        for (int status : List.of(201, 200)) {
+            arrivalStatus.set(status);
+            arrivalBody.set("{\"success\": true, \"data\": {}, \"error\": null}");
+
+            inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+                    List.of(new ReceivedItem("OIL-FLT-001", 3), new ReceivedItem("AIR-FLT-002", 1)));
+
+            assertThat(receivedArrivalPath.get()).isEqualTo("/internal/inventory/outbounds/SO-2026-0001/receive");
+            assertThat(receivedArrival.get())
+                    .contains("\"receivingWarehouseCode\":\"WH-BR-001\"")
+                    .contains("\"performedBy\":\"BR001\"")
+                    .contains("{\"sku\":\"OIL-FLT-001\",\"receivedQuantity\":3}")
+                    .contains("{\"sku\":\"AIR-FLT-002\",\"receivedQuantity\":1}");
+        }
+    }
+
+    @Test
+    @DisplayName("출고 기록 없음(404), 받는 창고·품목 불일치(400), 다른 내용으로 이미 반영(409)은 409")
+    void receiveAtBranch_rejected() {
+        List<Integer> statuses = List.of(404, 400, 400, 409);
+        List<String> codes = List.of("OUTBOUND_NOT_FOUND", "INVALID_RECEIVING_WAREHOUSE", "INVALID_RECEIVED_ITEMS",
+                "REFERENCE_NO_CONFLICT");
+        for (int i = 0; i < statuses.size(); i++) {
+            arrivalStatus.set(statuses.get(i));
+            arrivalBody.set(errorResponse(codes.get(i)));
+
+            assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+                    List.of(new ReceivedItem("OIL-FLT-001", 3))))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED);
+        }
+    }
+
+    @Test
+    @DisplayName("200·201이 아닌 그 밖의 응답(202, 코드 없는 404, 500)과 연결 실패는 결과를 모르는 것으로 보고 503")
+    void receiveAtBranch_unknownResult() {
+        List<Integer> statuses = List.of(202, 404, 500);
+        for (int status : statuses) {
+            arrivalStatus.set(status);
+            arrivalBody.set("");
+
+            assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+                    List.of(new ReceivedItem("OIL-FLT-001", 3))))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+
+        server.stop(0);
+        assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+                List.of(new ReceivedItem("OIL-FLT-001", 3))))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
     }
 
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
