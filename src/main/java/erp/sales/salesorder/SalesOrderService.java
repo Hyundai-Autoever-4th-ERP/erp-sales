@@ -234,21 +234,16 @@ public class SalesOrderService {
         });
         String supplyWarehouseCode = branchCode == null ? null : inventoryClient.findSupplyWarehouseCode(branchCode);
 
-        // 1. 승인 처리 중으로 바꾸고, 이번 시도의 버전과 Inventory에 보낼 내용을 꺼내 둔다
-        //    버전을 매번 올려서 다시 승인할 때마다 시도를 구분한다
-        //    잠근 행이 승인 대기면 이 시도가 승인 처리 중으로 바꾸는 첫 시도, 이미 승인 처리 중이면 결과를 모르는 앞 시도가 있는 재승인
+        // 1. 승인 처리 중으로 바꾸고 결과를 기다리는 시도를 하나 늘린 뒤, Inventory에 보낼 내용을 꺼내 둔다
         ApprovingAttempt attempt = transaction.execute(status -> {
             SalesOrder salesOrder = findForReview(soNumber);
             // 0단계 뒤에 다른 승인 시도가 예약 거절로 승인 대기로 되돌렸으면, 창고를 찾지 않았으므로 다시 승인하게 한다
             if (salesOrder.getStatus() == SalesOrderStatus.REQUESTED && supplyWarehouseCode == null) {
                 throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
             }
-            boolean first = salesOrder.getStatus() == SalesOrderStatus.REQUESTED;
-            entityManager.lock(salesOrder, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
             salesOrder.startApproving(supplyWarehouseCode);
             salesOrderRepository.flush();
-            return new ApprovingAttempt(salesOrder.getVersion(), first, salesOrder.getFromWarehouseCode(),
-                    toReservationItems(salesOrder));
+            return new ApprovingAttempt(salesOrder.getFromWarehouseCode(), toReservationItems(salesOrder));
         });
 
         // 2. 재고 예약 (요청 번호를 예약 번호로 보내므로 다시 요청해도 Inventory는 한 번만 잡는다)
@@ -256,28 +251,24 @@ public class SalesOrderService {
         try {
             reservationId = inventoryClient.reserve(soNumber, attempt.fromWarehouseCode(), user.employeeNumber(),
                     attempt.items());
-        } catch (BusinessException e) {
+        } catch (RuntimeException e) {
             // 거절(재고 부족·창고 사용 중지·해제된 예약)은 이번 요청이 처리된 그 순간 재고가 잡혀 있지 않았다는 뜻일 뿐이다
-            // 아직 Inventory에 도착하지 않은 앞 시도의 요청이 나중에 재고를 잡을 수 있으므로, 아래를 모두 만족할 때만 승인 대기로 되돌린다
-            // - 앞 시도가 없다: 이 시도가 첫 시도다 (해제된 예약은 같은 요청 번호의 예약 행이 이미 있어 늦게 온 요청도 새로 잡지 못하므로 예외)
-            // - 뒤 시도가 없다: 버전이 이 시도가 올린 그대로다
-            // 그 밖의 실패(503)는 재고가 이미 잡혔을 수 있으므로 승인 처리 중으로 남긴다
-            if (isRejectedByInventory(e)) {
-                boolean definite = attempt.first() || e.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
-                boolean reverted = Boolean.TRUE.equals(transaction.execute(status -> {
+            // 아직 결과를 기다리는 다른 시도나 결과를 모르고 끝난 시도의 요청이 나중에 재고를 잡을 수 있으므로,
+            // 그런 시도가 하나도 없을 때만 승인 대기로 되돌린다 (요청서가 시도 기록으로 판단)
+            // 그 밖의 실패(503 등)는 재고가 이미 잡혔을 수 있으므로 결과를 모르는 시도로 남긴다
+            if (e instanceof BusinessException rejected && isRejectedByInventory(rejected)) {
+                boolean released = rejected.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
+                SalesOrderStatus after = transaction.execute(status -> {
                     SalesOrder salesOrder = findForReview(soNumber);
-                    if (definite
-                            && salesOrder.getStatus() == SalesOrderStatus.APPROVING
-                            && salesOrder.getVersion().equals(attempt.version())) {
-                        salesOrder.cancelApproving();
-                        return true;
-                    }
-                    return false;
-                }));
-                // 재승인이 거절됐는데 되돌리지 못했으면, 승인 처리 중으로 남았다는 것을 따로 알린다
-                if (!reverted && !definite) {
+                    salesOrder.finishApprovalRejected(released);
+                    return salesOrder.getStatus();
+                });
+                // 거절됐지만 다른 시도 때문에 되돌리지 못했으면, 승인 처리 중으로 남았다는 것을 따로 알린다
+                if (after == SalesOrderStatus.APPROVING) {
                     throw new BusinessException(ErrorCode.SALES_ORDER_STILL_APPROVING);
                 }
+            } else {
+                transaction.executeWithoutResult(status -> findForReview(soNumber).finishApprovalUnknown());
             }
             throw e;
         }
@@ -579,8 +570,8 @@ public class SalesOrderService {
     private record RequestedPeriod(LocalDateTime start, LocalDateTime end) {
     }
 
-    // 승인 한 번의 시도: 1단계에서 올린 버전, 첫 시도 여부, 재고를 잡을 본사 창고, 예약할 품목
-    private record ApprovingAttempt(Long version, boolean first, String fromWarehouseCode, List<ReservationItem> items) {
+    // 승인 한 번의 시도: 재고를 잡을 본사 창고, 예약할 품목
+    private record ApprovingAttempt(String fromWarehouseCode, List<ReservationItem> items) {
     }
 
     // 출고 한 번의 시도: 확정할 예약 ID, 처음 출고자 사번

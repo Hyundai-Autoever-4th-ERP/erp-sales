@@ -270,14 +270,6 @@ public class SalesOrder {
         this.approvedAt = approvedAt;
     }
 
-    // 승인 되돌리기: 승인 처리 중(APPROVING) → 승인 대기(REQUESTED)
-    // Inventory가 재고 예약을 거절했을 때 (재고 부족, 창고 사용 중지) 다시 승인·반려·취소할 수 있게 한다
-    public void cancelApproving() {
-        requireStatus(SalesOrderStatus.APPROVING);
-        this.status = SalesOrderStatus.REQUESTED;
-        this.fromWarehouseCode = null;
-    }
-
     // 반려: 승인 대기(REQUESTED) → 반려(REJECTED), 반려 사유는 반드시 남긴다
     public void reject(String rejectedBy, String rejectedByName, LocalDateTime rejectedAt, String rejectReason) {
         if (rejectReason == null || rejectReason.isBlank()) {

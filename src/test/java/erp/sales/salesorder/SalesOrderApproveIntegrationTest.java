@@ -86,7 +86,10 @@ class SalesOrderApproveIntegrationTest {
         insertLine("SO-APV-0002", 2, "AIR-FLT-002", 1);
         insertLine("SO-APV-0003", 1, "OIL-FLT-001", 5);
         insertLine("SO-APV-0007", 1, "OIL-FLT-001", 1);
-        jdbcTemplate.update("update sales_orders set from_warehouse_code = 'WH-HQ-001' where so_number = 'SO-APV-0003'");
+        jdbcTemplate.update("""
+                update sales_orders set from_warehouse_code = 'WH-HQ-001', approval_unknown = true
+                where so_number = 'SO-APV-0003'
+                """);
 
         given(inventoryClient.findSupplyWarehouseCode(anyString())).willReturn("WH-HQ-001");
         given(inventoryClient.reserve(anyString(), anyString(), anyString(), anyList())).willReturn(7L);
@@ -268,6 +271,41 @@ class SalesOrderApproveIntegrationTest {
                 .containsEntry("reservation_id", 7L);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"reject", "cancel"})
+    @DisplayName("두 승인 요청이 모두 재고 부족으로 거절되면, 먼저 끝난 요청은 승인 처리 중으로 남기고 마지막 요청이 승인 대기로 되돌려 반려·취소할 수 있다")
+    void approve_bothAttemptsRejected_revertsToRequested(String action) throws Exception {
+        CountDownLatch firstCalled = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        given(inventoryClient.reserve(anyString(), anyString(), anyString(), anyList()))
+                .willAnswer(invocation -> {
+                    firstCalled.countDown();
+                    releaseFirst.await(5, TimeUnit.SECONDS);
+                    throw new BusinessException(ErrorCode.SALES_ORDER_INSUFFICIENT_STOCK);
+                })
+                .willThrow(new BusinessException(ErrorCode.SALES_ORDER_INSUFFICIENT_STOCK));
+
+        CompletableFuture<Integer> first = CompletableFuture.supplyAsync(() -> approveStatus("SO-APV-0002"));
+        assertThat(firstCalled.await(5, TimeUnit.SECONDS)).isTrue();
+
+        approve("SO-APV-0002")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_STILL_APPROVING"));
+        assertThat(savedRow("SO-APV-0002")).containsEntry("status", "APPROVING");
+        releaseFirst.countDown();
+
+        assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(409);
+        assertThat(savedRow("SO-APV-0002"))
+                .containsEntry("status", "REQUESTED")
+                .containsEntry("approval_pending", 0)
+                .containsEntry("approval_unknown", false);
+        if (action.equals("reject")) {
+            reject("SO-APV-0002").andExpect(status().isOk());
+        } else {
+            cancel("SO-APV-0002", version("SO-APV-0002")).andExpect(status().isOk());
+        }
+    }
+
     @Test
     @DisplayName("예약 결과를 모르면 503이고 승인 처리 중으로 남아 지점 취소·본사 반려를 막고, 다시 승인하면 같은 창고로 예약해 승인된다")
     void approve_unknownResult_blocksCancel_retryApproves() throws Exception {
@@ -413,7 +451,7 @@ class SalesOrderApproveIntegrationTest {
 
     private Map<String, Object> savedRow(String soNumber) {
         return jdbcTemplate.queryForMap("""
-                select status, from_warehouse_code, reservation_id, approved_by
+                select status, from_warehouse_code, reservation_id, approved_by, approval_pending, approval_unknown
                 from sales_orders where so_number = ?
                 """, soNumber);
     }

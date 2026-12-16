@@ -504,31 +504,6 @@ class SalesOrderTest {
     }
 
     @Test
-    @DisplayName("승인을 되돌리면 REQUESTED로 돌아가고 정한 창고가 지워져 다시 취소할 수 있다")
-    void cancelApproving() {
-        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
-        salesOrder.startApproving("WH-HQ-001");
-
-        salesOrder.cancelApproving();
-
-        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
-        assertThat(salesOrder.getFromWarehouseCode()).isNull();
-        salesOrder.cancel("BR001", "이상철", NOW, "중복 요청");
-        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.CANCELLED);
-    }
-
-    @Test
-    @DisplayName("승인 처리 중이 아닌 요청서는 승인을 되돌릴 수 없다")
-    void cancelApproving_notApproving() {
-        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
-        SalesOrder approved = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
-
-        assertError(requested::cancelApproving, ErrorCode.SALES_ORDER_INVALID_STATUS);
-        assertError(approved::cancelApproving, ErrorCode.SALES_ORDER_INVALID_STATUS);
-        assertThat(approved.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
-    }
-
-    @Test
     @DisplayName("승인 처리 중인 요청서는 지점이 취소하거나 본사가 반려할 수 없다")
     void cancelAndReject_approving() {
         SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
