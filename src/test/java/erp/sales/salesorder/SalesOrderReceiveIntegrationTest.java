@@ -193,6 +193,9 @@ class SalesOrderReceiveIntegrationTest {
                 .containsEntry("received_by", null);
         assertThat(savedReceivedQuantities("SO-ARV-0001")).containsOnlyNulls();
         assertThat(savedVersion("SO-ARV-0001")).isEqualTo(0L);
+        mockMvc.perform(get(URL + "/SO-ARV-0001"))
+                .andExpect(jsonPath("$.data.receivingStarted").value(false))
+                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").doesNotExist());
     }
 
     @Test
@@ -306,7 +309,7 @@ class SalesOrderReceiveIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"INVENTORY_SERVICE_UNAVAILABLE", "SALES_ORDER_ARRIVAL_REJECTED"})
-    @DisplayName("지점 입고가 실패하면 그 오류를 반환하고 SHIPPED로 남으며, 처음 수령자는 저장되지만 상세에는 아직 보이지 않는다")
+    @DisplayName("지점 입고가 실패하면 그 오류를 반환하고 SHIPPED로 남으며, 상세에는 처음 검수 내용이 보이지만 수령자는 아직 보이지 않는다")
     void receive_inventoryFailed(String errorCode) throws Exception {
         willThrow(new BusinessException(ErrorCode.valueOf(errorCode)))
                 .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
@@ -320,8 +323,55 @@ class SalesOrderReceiveIntegrationTest {
                 .containsEntry("received_by", "BR001");
         mockMvc.perform(get(URL + "/SO-ARV-0001"))
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.receivingStarted").value(true))
+                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").value(3))
+                .andExpect(jsonPath("$.data.lines[1].receivedQuantity").value(1))
+                .andExpect(jsonPath("$.data.receivedBy").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("지점 입고 응답을 받지 못한 뒤 다른 직원이 상세의 처음 검수 내용을 그대로 보내 다시 확인하면 처리되고, 지점 재고는 처음 내용으로만 요청한다")
+    void receive_retryByOtherStaffWithInProgressArrival() throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        receive("SO-ARV-0001", WITH_DISCREPANCY)
+                .andExpect(status().isServiceUnavailable());
+
+        String detail = mockMvc.perform(get(URL + "/SO-ARV-0001")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.receivingStarted").value(true))
+                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").value(2))
+                .andExpect(jsonPath("$.data.lines[1].receivedQuantity").value(0))
+                .andExpect(jsonPath("$.data.receiveDiscrepancyReason").value("MISSING"))
+                .andExpect(jsonPath("$.data.receiveMemo").value("박스 하나 누락"))
                 .andExpect(jsonPath("$.data.receivedBy").doesNotExist())
-                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").doesNotExist());
+                .andReturn().getResponse().getContentAsString();
+        Number version = JsonPath.read(detail, "$.data.version");
+        String retryBody = """
+                {"version": %d, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": %d}, {"sku": "AIR-FLT-002", "receivedQuantity": %d}],
+                 "discrepancyReason": "%s", "memo": "%s"}""".formatted(
+                version.longValue(),
+                ((Number) JsonPath.read(detail, "$.data.lines[0].receivedQuantity")).intValue(),
+                ((Number) JsonPath.read(detail, "$.data.lines[1].receivedQuantity")).intValue(),
+                JsonPath.<String>read(detail, "$.data.receiveDiscrepancyReason"),
+                JsonPath.<String>read(detail, "$.data.receiveMemo"));
+
+        mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECEIVED"))
+                .andExpect(jsonPath("$.data.receivedBy").value("BR001"));
+
+        List<ReceivedItem> firstArrival = List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0));
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", firstArrival);
+        verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), anyString(),
+                argThat(items -> !items.equals(firstArrival)));
+        assertThat(savedReceivedQuantities("SO-ARV-0001")).containsExactly(2, 0);
     }
 
     @Test

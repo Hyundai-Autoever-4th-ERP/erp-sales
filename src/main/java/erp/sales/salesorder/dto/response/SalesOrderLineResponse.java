@@ -22,14 +22,14 @@ public record SalesOrderLineResponse(
         int quantity,
         @Schema(description = "우선순위 (URGENT: 긴급, NORMAL: 일반)", example = "NORMAL")
         SalesOrderPriority priority,
-        @Schema(description = "도착 수량 (지점이 도착 확인한 수량, 도착 전에는 null)", example = "10", nullable = true)
+        @Schema(description = "도착 수량 (지점이 도착 확인한 수량, 도착 확인 전에는 null)", example = "10", nullable = true)
         Integer receivedQuantity
 ) {
 
-    // 도착 수량은 요청서가 도착(RECEIVED)한 뒤에만 보여 준다
-    public static SalesOrderLineResponse from(SalesOrderLine line, boolean received) {
+    // 도착 수량은 도착 확인을 시작한 뒤에만 보여 준다
+    public static SalesOrderLineResponse from(SalesOrderLine line, boolean receivingStarted) {
         return new SalesOrderLineResponse(line.getLineNo(), line.getSku(), line.getNameSnapshot(),
                 line.getUnitSnapshot(), line.getUnitPriceSnapshot(), line.getQuantity(), line.getPriority(),
-                received ? line.getReceivedQuantity() : null);
+                receivingStarted ? line.getReceivedQuantity() : null);
     }
 }
