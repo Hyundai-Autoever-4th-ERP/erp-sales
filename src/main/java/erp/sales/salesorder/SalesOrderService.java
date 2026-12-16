@@ -13,6 +13,8 @@ import erp.sales.salesorder.dto.response.StatusCounts;
 import org.springframework.data.domain.Page;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
+import erp.sales.salesorder.dto.request.SalesOrderReceiveItemRequest;
+import erp.sales.salesorder.dto.request.SalesOrderReceiveRequest;
 import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
 import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
@@ -38,6 +40,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -340,8 +343,11 @@ public class SalesOrderService {
     // 처음 도착 확인을 누른 사람·시각을 먼저 저장하고 Inventory에는 매번 그 사람으로 지점 입고를 요청한다
     // 배송 중에는 도착 확인 말고 갈 상태가 없어 중간 상태 없이 SHIPPED로 두고 다시 확인하면 된다
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public SalesOrderDetailResponse receiveSalesOrder(String soNumber, Long version, AuthUser user) {
+    public SalesOrderDetailResponse receiveSalesOrder(String soNumber, SalesOrderReceiveRequest request, AuthUser user) {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        Long version = request.version();
+        // 같은 SKU가 두 줄이면 400 (요청서를 읽기 전에)
+        ArrivalCheck arrival = toArrivalCheck(request);
 
         // 1. 처음 도착 확인한 사람·시각을 저장하고, Inventory에 보낼 지점 창고·수령자·품목을 꺼내 둔다
         ReceivingAttempt attempt = transaction.execute(status -> {
@@ -356,7 +362,7 @@ public class SalesOrderService {
             }
 
             salesOrder.startReceiving(user.employeeNumber(), user.name(),
-                    LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), asShipped(salesOrder));
+                    LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), arrival);
             salesOrderRepository.flush();
             return new ReceivingAttempt(salesOrder.getBranchCode(), salesOrder.getReceivedBy(),
                     toReceivedItems(salesOrder));
@@ -468,11 +474,15 @@ public class SalesOrderService {
                 .toList();
     }
 
-    // 출고 수량 그대로 도착한 것으로 보는 검수 내용
-    private ArrivalCheck asShipped(SalesOrder salesOrder) {
-        Map<String, Integer> receivedQuantities = salesOrder.getLines().stream()
-                .collect(Collectors.toMap(SalesOrderLine::getSku, SalesOrderLine::getQuantity));
-        return new ArrivalCheck(receivedQuantities, null, null);
+    // 도착 확인 요청 → 도메인이 쓰는 검수 내용 (같은 SKU가 두 줄이면 400)
+    private ArrivalCheck toArrivalCheck(SalesOrderReceiveRequest request) {
+        Map<String, Integer> receivedQuantities = new HashMap<>();
+        for (SalesOrderReceiveItemRequest item : request.items()) {
+            if (receivedQuantities.put(item.sku(), item.receivedQuantity()) != null) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
+        }
+        return new ArrivalCheck(receivedQuantities, request.discrepancyReason(), request.memo());
     }
 
     // 승인·반려할 요청서 (본사 전용이라 지점 범위는 보지 않고, 임시저장은 본사에 없는 것과 같게 404)

@@ -1,5 +1,6 @@
 package erp.sales.salesorder.dto.response;
 
+import erp.sales.salesorder.ArrivalDiscrepancyReason;
 import erp.sales.salesorder.SalesOrder;
 import erp.sales.salesorder.SalesOrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -69,6 +70,11 @@ public record SalesOrderDetailResponse(
         String receivedByName,
         @Schema(description = "수령 시각 (처음 도착 확인을 누른 시각, 도착 전에는 null)", example = "2026-12-13T10:00:00", nullable = true)
         LocalDateTime receivedAt,
+        @Schema(description = "도착 차이 사유 (출고 수량과 다르게 도착한 품목이 있을 때, MISSING: 배송 누락, DAMAGED: 파손, OTHER: 기타. 도착 전이나 차이가 없으면 null)",
+                example = "DAMAGED", nullable = true)
+        ArrivalDiscrepancyReason receiveDiscrepancyReason,
+        @Schema(description = "도착 메모 (도착 전이나 메모가 없으면 null)", example = "박스 모서리 파손", nullable = true)
+        String receiveMemo,
         @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
         Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
@@ -111,7 +117,9 @@ public record SalesOrderDetailResponse(
                         received ? salesOrder.getReceivedBy() : null,
                         received ? salesOrder.getReceivedByName() : null,
                         received ? salesOrder.getReceivedAt() : null,
+                        received ? salesOrder.getReceiveDiscrepancyReason() : null,
+                        received ? salesOrder.getReceiveMemo() : null,
                         salesOrder.getVersion(),
-                        salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
+                        salesOrder.getLines().stream().map(line -> SalesOrderLineResponse.from(line, received)).toList());
         }
 }

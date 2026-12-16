@@ -59,6 +59,11 @@ class SalesOrderReceiveIntegrationTest {
     static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 10, 30, 15);
     static final LocalDate TODAY = NOW.toLocalDate();
     static final List<ReceivedItem> ITEMS = List.of(new ReceivedItem("OIL-FLT-001", 3), new ReceivedItem("AIR-FLT-002", 1));
+    static final String AS_SHIPPED = """
+            {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}]}""";
+    static final String WITH_DISCREPANCY = """
+            {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 2}, {"sku": "AIR-FLT-002", "receivedQuantity": 0}],
+             "discrepancyReason": "MISSING", "memo": "박스 하나 누락"}""";
 
     @Autowired
     WebApplicationContext context;
@@ -106,6 +111,100 @@ class SalesOrderReceiveIntegrationTest {
         assertThat(savedRow("SO-ARV-0001"))
                 .containsEntry("status", "RECEIVED")
                 .containsEntry("received_by", "BR001");
+        assertThat(savedReceivedQuantities("SO-ARV-0001")).containsExactly(3, 1);
+    }
+
+    @Test
+    @DisplayName("출고 수량과 다르게 도착하면 도착 수량만큼만 지점 재고에 반영하고 차이 사유·메모와 품목별 도착 수량이 남는다")
+    void receive_withDiscrepancy() throws Exception {
+        receive("SO-ARV-0001", WITH_DISCREPANCY)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECEIVED"))
+                .andExpect(jsonPath("$.data.receiveDiscrepancyReason").value("MISSING"))
+                .andExpect(jsonPath("$.data.receiveMemo").value("박스 하나 누락"))
+                .andExpect(jsonPath("$.data.lines[0].quantity").value(3))
+                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").value(2))
+                .andExpect(jsonPath("$.data.lines[1].receivedQuantity").value(0));
+
+        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001",
+                List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0)));
+        assertThat(savedReceivedQuantities("SO-ARV-0001")).containsExactly(2, 0);
+        assertThat(jdbcTemplate.queryForMap(
+                "select receive_discrepancy_reason, receive_memo from sales_orders where so_number = ?", "SO-ARV-0001"))
+                .containsEntry("receive_discrepancy_reason", "MISSING")
+                .containsEntry("receive_memo", "박스 하나 누락");
+    }
+
+    @Test
+    @DisplayName("도착 수량·차이 사유·메모가 규칙에 맞지 않으면 Inventory를 부르지 않고 400이며 도착 확인이 시작되지 않는다")
+    void receive_invalidArrival() throws Exception {
+        List<String> invalidBodies = List.of(
+                """
+                {"version": 0}""",
+                """
+                {"version": 0, "items": []}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 4}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": -1}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}],
+                 "discrepancyReason": "MISSING"}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, {"sku": "OIL-FLT-001", "receivedQuantity": 3},
+                 {"sku": "AIR-FLT-002", "receivedQuantity": 1}]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, {"sku": "BRK-PAD-001", "receivedQuantity": 1}]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, {"sku": "AIR-FLT-002"}]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 2}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}]}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}],
+                 "discrepancyReason": "DAMAGED"}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 2}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}],
+                 "discrepancyReason": "OTHER"}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 2}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}],
+                 "discrepancyReason": "LOST"}""",
+                """
+                {"version": 0, "items": [{"sku": "OIL-FLT-001", "receivedQuantity": 3}, {"sku": "AIR-FLT-002", "receivedQuantity": 1}],
+                 "memo": "%s"}""".formatted("a".repeat(501)));
+
+        for (String body : invalidBodies) {
+            receive("SO-ARV-0001", body)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        }
+
+        verifyNoInteractions(inventoryClient);
+        assertThat(savedRow("SO-ARV-0001"))
+                .containsEntry("status", "SHIPPED")
+                .containsEntry("received_by", null);
+        assertThat(savedReceivedQuantities("SO-ARV-0001")).containsOnlyNulls();
+    }
+
+    @Test
+    @DisplayName("지점 입고 응답을 받지 못한 뒤 처음과 다른 도착 수량으로 다시 확인하면 Inventory를 부르지 않고 409이며, 처음과 같은 내용이면 처리된다")
+    void receive_retryWithDifferentArrival() throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+
+        receive("SO-ARV-0001", WITH_DISCREPANCY)
+                .andExpect(status().isServiceUnavailable());
+        receive("SO-ARV-0001", AS_SHIPPED)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_ARRIVAL_MISMATCH"));
+        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+
+        receive("SO-ARV-0001", WITH_DISCREPANCY)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECEIVED"))
+                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").value(2));
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001",
+                List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0)));
     }
 
     @Test
@@ -130,8 +229,7 @@ class SalesOrderReceiveIntegrationTest {
         mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(role))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(AS_SHIPPED))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
 
@@ -145,8 +243,7 @@ class SalesOrderReceiveIntegrationTest {
         mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("BRANCH_MANAGER"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(AS_SHIPPED))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("RECEIVED"));
     }
@@ -213,7 +310,8 @@ class SalesOrderReceiveIntegrationTest {
                 .containsEntry("received_by", "BR001");
         mockMvc.perform(get(URL + "/SO-ARV-0001"))
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"))
-                .andExpect(jsonPath("$.data.receivedBy").doesNotExist());
+                .andExpect(jsonPath("$.data.receivedBy").doesNotExist())
+                .andExpect(jsonPath("$.data.lines[0].receivedQuantity").doesNotExist());
     }
 
     @Test
@@ -229,8 +327,7 @@ class SalesOrderReceiveIntegrationTest {
         mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
                         .header(HttpHeaders.AUTHORIZATION, otherStaff())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(AS_SHIPPED))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("RECEIVED"))
                 .andExpect(jsonPath("$.data.receivedBy").value("BR001"))
@@ -257,10 +354,13 @@ class SalesOrderReceiveIntegrationTest {
     }
 
     private ResultActions receive(String soNumber, long version) throws Exception {
+        return receive(soNumber, AS_SHIPPED.replace("\"version\": 0", "\"version\": " + version));
+    }
+
+    private ResultActions receive(String soNumber, String body) throws Exception {
         return mockMvc.perform(post(URL + "/" + soNumber + "/receive")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                        {"version": %d}""".formatted(version)));
+                .content(body));
     }
 
     private int receiveStatus(String authorization) {
@@ -268,8 +368,7 @@ class SalesOrderReceiveIntegrationTest {
             return mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
                             .header(HttpHeaders.AUTHORIZATION, authorization)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("""
-                                    {"version": 0}"""))
+                            .content(AS_SHIPPED))
                     .andReturn().getResponse().getStatus();
         } catch (Exception e) {
             throw new IllegalStateException(e);
@@ -286,6 +385,14 @@ class SalesOrderReceiveIntegrationTest {
     private Map<String, Object> savedRow(String soNumber) {
         return jdbcTemplate.queryForMap("select status, received_by, received_at from sales_orders where so_number = ?",
                 soNumber);
+    }
+
+    private List<Integer> savedReceivedQuantities(String soNumber) {
+        return jdbcTemplate.queryForList("""
+                select l.received_quantity from sales_order_lines l
+                join sales_orders o on o.id = l.sales_order_id
+                where o.so_number = ? order by l.line_no
+                """, Integer.class, soNumber);
     }
 
     private void insertOrder(String soNumber, String branchCode, String status) {

@@ -109,6 +109,6 @@ public class SalesOrderController implements SalesOrderApi {
     @Override
     public ApiResult<SalesOrderDetailResponse> receiveSalesOrder(
             AuthUser user, String soNumber, SalesOrderReceiveRequest request) {
-        return ApiResult.success(salesOrderService.receiveSalesOrder(soNumber, request.version(), user));
+        return ApiResult.success(salesOrderService.receiveSalesOrder(soNumber, request, user));
     }
 }
