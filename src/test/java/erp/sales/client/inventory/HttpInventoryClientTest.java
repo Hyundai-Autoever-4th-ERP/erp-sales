@@ -137,6 +137,32 @@ class HttpInventoryClientTest {
     }
 
     @Test
+    @DisplayName("같은 번호의 예약이 이미 해제(CANCELED)됐다는 200 응답은 409")
+    void reserve_alreadyCanceled() {
+        reservationStatus.set(200);
+        reservationBody.set(reservationResponse(7L, "CANCELED"));
+
+        assertThatThrownBy(() -> inventoryClient.reserve("SO-2026-0001", "WH-HQ-001", "HQ002",
+                List.of(new ReservationItem("OIL-FLT-001", 3))))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_RESERVATION_RELEASED);
+    }
+
+    @Test
+    @DisplayName("예약 중(RESERVED)도 해제(CANCELED)도 아닌 상태(CONFIRMED, 상태 없음)는 결과를 모르는 것으로 보고 503")
+    void reserve_unexpectedStatus() {
+        reservationStatus.set(200);
+        for (String body : List.of(reservationResponse(7L, "CONFIRMED"), reservationResponse(7L, null))) {
+            reservationBody.set(body);
+
+            assertThatThrownBy(() -> inventoryClient.reserve("SO-2026-0001", "WH-HQ-001", "HQ002",
+                    List.of(new ReservationItem("OIL-FLT-001", 3))))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+    }
+
+    @Test
     @DisplayName("예약 창고 거절(400 INVALID_OUTBOUND_WAREHOUSE)은 409")
     void reserve_invalidWarehouse() {
         reservationStatus.set(400);
@@ -227,10 +253,15 @@ class HttpInventoryClientTest {
     }
 
     private static String reservationResponse(Long reservationId) {
+        return reservationResponse(reservationId, "RESERVED");
+    }
+
+    private static String reservationResponse(Long reservationId, String status) {
+        String statusJson = status == null ? "null" : "\"" + status + "\"";
         return """
                 {"success": true, "data": {"reservationId": %d, "referenceNo": "SO-2026-0001", "warehouseCode": "WH-HQ-001",
-                  "status": "RESERVED", "items": [{"sku": "OIL-FLT-001", "quantity": 3}]}, "error": null}
-                """.formatted(reservationId);
+                  "status": %s, "items": [{"sku": "OIL-FLT-001", "quantity": 3}]}, "error": null}
+                """.formatted(reservationId, statusJson);
     }
 
     private static String errorResponse(String code) {

@@ -370,10 +370,11 @@ public class SalesOrderService {
         return salesOrder;
     }
 
-    // Inventory가 예약을 확실히 거절했는지 (재고 부족, 창고 사용 중지 → 재고가 잡히지 않았다)
+    // Inventory가 예약을 확실히 거절했는지 (재고 부족, 창고 사용 중지, 이미 해제된 예약 → 재고가 잡히지 않았다)
     private boolean isRejectedByInventory(BusinessException e) {
         return e.getErrorCode() == ErrorCode.SALES_ORDER_INSUFFICIENT_STOCK
-                || e.getErrorCode() == ErrorCode.INVALID_SUPPLY_WAREHOUSE;
+                || e.getErrorCode() == ErrorCode.INVALID_SUPPLY_WAREHOUSE
+                || e.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
     }
 
     // 요청서 품목 → Inventory 예약 품목 (부품 코드, 수량)

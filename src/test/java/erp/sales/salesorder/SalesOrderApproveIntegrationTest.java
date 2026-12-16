@@ -184,7 +184,7 @@ class SalesOrderApproveIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"SALES_ORDER_INSUFFICIENT_STOCK", "INVALID_SUPPLY_WAREHOUSE"})
+    @ValueSource(strings = {"SALES_ORDER_INSUFFICIENT_STOCK", "INVALID_SUPPLY_WAREHOUSE", "SALES_ORDER_RESERVATION_RELEASED"})
     @DisplayName("Inventory가 예약을 거절하면 409이고 승인 대기로 되돌아가 반려할 수 있다")
     void approve_rejectedByInventory(String errorCode) throws Exception {
         given(inventoryClient.reserve(anyString(), anyString(), anyString(), anyList()))

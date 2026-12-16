@@ -41,6 +41,10 @@ public class HttpInventoryClient implements InventoryClient {
     private static final String INVALID_RESERVATION_STATUS = "INVALID_RESERVATION_STATUS";
     private static final String REFERENCE_NO_CONFLICT = "REFERENCE_NO_CONFLICT";
 
+    // Inventory 예약 상태 (같은 요청 번호로 다시 예약하면 기존 예약을 지금 상태 그대로 돌려준다)
+    private static final String RESERVED = "RESERVED";
+    private static final String CANCELED = "CANCELED";
+
     private final RestClient restClient;
 
     public HttpInventoryClient(RestClient.Builder builder, @Value("${inventory.base-url}") String baseUrl) {
@@ -67,7 +71,7 @@ public class HttpInventoryClient implements InventoryClient {
         return supply.code();
     }
 
-    // POST /internal/inventory/reservations (201 처음 예약, 200 이미 예약된 번호 → 둘 다 성공, 응답의 reservationId)
+    // POST /internal/inventory/reservations (201 처음 예약, 200 이미 예약된 번호 → 응답의 예약 상태가 RESERVED면 성공, 응답의 reservationId)
     // 가용 재고 부족(409)과 예약 창고 거절(400)은 409, 그 밖의 응답(200·201이 아닌 2xx·3xx 포함)·타임아웃·연결 실패는 503
     @Override
     public Long reserve(String referenceNo, String warehouseCode, String performedBy, List<ReservationItem> items) {
@@ -90,6 +94,14 @@ public class HttpInventoryClient implements InventoryClient {
                     })
                     .body(ReservationApiResponse.class);
             if (response == null || response.data() == null || response.data().reservationId() == null) {
+                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+            }
+            // 이미 해제된 예약이면 재고가 잡혀 있지 않으므로 승인할 수 없다 (409), 예약 중이 아닌 그 밖의 상태는 503
+            String status = response.data().status();
+            if (CANCELED.equals(status)) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_RELEASED);
+            }
+            if (!RESERVED.equals(status)) {
                 throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
             }
             return response.data().reservationId();
@@ -171,7 +183,7 @@ public class HttpInventoryClient implements InventoryClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record ReservationData(Long reservationId) {
+    record ReservationData(Long reservationId, String status) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
