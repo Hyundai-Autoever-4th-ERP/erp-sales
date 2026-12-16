@@ -84,6 +84,10 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP;
 -- 승인할 때 재고를 잡은 본사 창고와 Inventory 예약 ID (승인 처리 전에는 비어 있음)
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS from_warehouse_code VARCHAR(60);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS reservation_id BIGINT;
+-- 승인 처리 중 시도 기록: 결과를 기다리는 시도 수, 결과를 모르고 끝난 시도가 있었는지
+-- (진행 중이거나 결과를 모르는 시도 없이 모두 거절됐을 때만 승인 대기로 되돌리기 위해)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approval_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approval_unknown BOOLEAN NOT NULL DEFAULT false;
 -- 예전 ERD의 출발·도착 창고 짝 제약 제거 (도착 창고는 branch_code로 대신하고 출발 창고만 채운다)
 ALTER TABLE sales_orders DROP CONSTRAINT IF EXISTS sales_orders_warehouse_pair;
 

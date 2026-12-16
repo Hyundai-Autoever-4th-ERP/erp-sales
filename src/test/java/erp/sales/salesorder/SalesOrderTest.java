@@ -400,6 +400,110 @@ class SalesOrderTest {
     }
 
     @Test
+    @DisplayName("승인을 시작할 때마다 결과를 기다리는 시도가 하나씩 늘고, 승인 대기에서 시작하면 시도 기록을 새로 시작한다")
+    void startApproving_countsPendingAttempts() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        salesOrder.startApproving("WH-HQ-001");
+        assertThat(salesOrder.getApprovalPending()).isEqualTo(1);
+        assertThat(salesOrder.isApprovalUnknown()).isFalse();
+
+        salesOrder.startApproving("WH-HQ-001");
+        assertThat(salesOrder.getApprovalPending()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("하나뿐인 시도가 거절되면 승인 대기로 돌아가고 창고·시도 기록이 지워져 취소할 수 있다")
+    void finishApprovalRejected_onlyAttempt() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(false);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(salesOrder.getFromWarehouseCode()).isNull();
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        salesOrder.cancel("BR001", "이상철", NOW, "중복 요청");
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("두 시도가 모두 거절되면 첫 거절에서는 승인 처리 중으로 남고, 마지막 거절에서 승인 대기로 돌아간다")
+    void finishApprovalRejected_allAttemptsRejected() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(false);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
+        assertThat(salesOrder.getApprovalPending()).isEqualTo(1);
+
+        salesOrder.finishApprovalRejected(false);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("결과를 모르고 끝난 시도가 있었으면 나중 시도가 거절돼도 승인 처리 중으로 남는다")
+    void finishApprovalRejected_afterUnknown() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.finishApprovalUnknown();
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(false);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVING);
+        assertThat(salesOrder.isApprovalUnknown()).isTrue();
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        assertThat(salesOrder.getFromWarehouseCode()).isEqualTo("WH-HQ-001");
+    }
+
+    @Test
+    @DisplayName("해제된 예약으로 거절되면 다른 시도가 진행 중이거나 결과를 몰라도 승인 대기로 돌아간다")
+    void finishApprovalRejected_reservationReleased() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.finishApprovalUnknown();
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.finishApprovalRejected(true);
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        assertThat(salesOrder.isApprovalUnknown()).isFalse();
+    }
+
+    @Test
+    @DisplayName("승인 처리 중이 아니면 시도가 끝나도 아무것도 바뀌지 않는다")
+    void finishApproval_notApproving() {
+        SalesOrder approved = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+
+        approved.finishApprovalRejected(true);
+        approved.finishApprovalUnknown();
+        requested.finishApprovalRejected(false);
+
+        assertThat(approved.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(approved.isApprovalUnknown()).isFalse();
+        assertThat(requested.getStatus()).isEqualTo(SalesOrderStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("승인되면 시도 기록이 지워진다")
+    void approve_clearsAttempts() {
+        SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.finishApprovalUnknown();
+        salesOrder.startApproving("WH-HQ-001");
+
+        salesOrder.approve(7L, "HQ002", "박철수", NOW);
+
+        assertThat(salesOrder.getApprovalPending()).isZero();
+        assertThat(salesOrder.isApprovalUnknown()).isFalse();
+    }
+
+    @Test
     @DisplayName("승인을 되돌리면 REQUESTED로 돌아가고 정한 창고가 지워져 다시 취소할 수 있다")
     void cancelApproving() {
         SalesOrder salesOrder = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
