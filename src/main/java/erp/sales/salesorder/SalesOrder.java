@@ -13,6 +13,8 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 @Entity
 @Table(name = "sales_orders")
@@ -22,6 +24,9 @@ public class SalesOrder {
 
     // 도착 희망일은 요청일부터 최대 60일 이후까지 (화면 SO-05)
     private static final int MAX_DELIVERY_DAYS = 60;
+
+    // 도착 메모 최대 길이 (화면 SO-06)
+    private static final int MAX_RECEIVE_MEMO_LENGTH = 500;
 
     // 요청서 ID
     @Id
@@ -112,6 +117,12 @@ public class SalesOrder {
     private String receivedByName;
 
     private LocalDateTime receivedAt;
+
+    // 도착 차이 사유·메모 (도착 확인을 시작할 때 남긴다, 모든 품목이 출고 수량대로 도착하면 사유는 null)
+    @Enumerated(EnumType.STRING)
+    private ArrivalDiscrepancyReason receiveDiscrepancyReason;
+
+    private String receiveMemo;
 
     // 반려자 사번, 반려 시점 이름, 반려 시각, 반려 사유 (반려 전에는 null)
     private String rejectedBy;
@@ -321,14 +332,24 @@ public class SalesOrder {
 
     // 도착 확인 시작: 출고(SHIPPED) 상태에서 처음 도착 확인을 누른 사람·시각을 남긴다
     // 이미 시작했으면 처음 사람·시각을 그대로 둔다 (지점 재고 반영 결과를 몰라 다른 직원이 다시 확인할 때)
-    public void startReceiving(String receivedBy, String receivedByName, LocalDateTime receivedAt) {
+    // 품목별 도착 수량·차이 사유·메모도 처음 확인할 때 남기고, 다시 확인할 때 내용이 처음과 다르면 409
+    public void startReceiving(String receivedBy, String receivedByName, LocalDateTime receivedAt,
+                               ArrivalCheck arrival) {
         requireStatus(SalesOrderStatus.SHIPPED);
-        if (this.receivedBy != null) {
+        validateArrival(arrival);
+        String memo = normalizeMemo(arrival.memo());
+        if (isReceivingStarted()) {
+            if (!isSameArrival(arrival, memo)) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_MISMATCH);
+            }
             return;
         }
         this.receivedBy = receivedBy;
         this.receivedByName = receivedByName;
         this.receivedAt = receivedAt;
+        this.receiveDiscrepancyReason = arrival.discrepancyReason();
+        this.receiveMemo = memo;
+        lines.forEach(line -> line.recordReceived(arrival.receivedQuantities().get(line.getSku())));
     }
 
     // 이미 도착 확인을 시작했는지 (처음 수령자가 남아 있는지)
@@ -380,6 +401,50 @@ public class SalesOrder {
     private boolean hasSingleUnit() {
         return lines.stream().allMatch(line -> line.getUnitSnapshot() != null)
                 && lines.stream().map(SalesOrderLine::getUnitSnapshot).distinct().count() == 1;
+    }
+
+    // 도착 검수 내용 검사 (화면 SO-06, 하나라도 어기면 400)
+    // 요청서의 모든 품목에 도착 수량이 하나씩 있어야 하고, 도착 수량은 0 이상 출고 수량(= 요청 수량) 이하
+    // 출고 수량과 다른 품목이 있으면 차이 사유가 필수이고, 모두 같으면 차이 사유를 받지 않는다
+    // 차이 사유가 기타면 메모가 필수
+    private void validateArrival(ArrivalCheck arrival) {
+        Map<String, Integer> receivedQuantities = arrival.receivedQuantities();
+        if (receivedQuantities == null || receivedQuantities.size() != lines.size()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        boolean hasDiscrepancy = false;
+        for (SalesOrderLine line : lines) {
+            Integer received = receivedQuantities.get(line.getSku());
+            if (received == null || received < 0 || received > line.getQuantity()) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
+            if (received != line.getQuantity()) {
+                hasDiscrepancy = true;
+            }
+        }
+        if (hasDiscrepancy != (arrival.discrepancyReason() != null)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        String memo = normalizeMemo(arrival.memo());
+        if (arrival.discrepancyReason() == ArrivalDiscrepancyReason.OTHER && memo == null) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (memo != null && memo.length() > MAX_RECEIVE_MEMO_LENGTH) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+
+    // 처음 도착 확인한 내용과 같은지 (품목별 도착 수량, 차이 사유, 메모)
+    private boolean isSameArrival(ArrivalCheck arrival, String memo) {
+        return receiveDiscrepancyReason == arrival.discrepancyReason()
+                && Objects.equals(receiveMemo, memo)
+                && lines.stream().allMatch(line ->
+                Objects.equals(line.getReceivedQuantity(), arrival.receivedQuantities().get(line.getSku())));
+    }
+
+    // 빈 메모는 없는 것으로 본다
+    private static String normalizeMemo(String memo) {
+        return memo == null || memo.isBlank() ? null : memo;
     }
 
     // 지금 상태가 아니면 409

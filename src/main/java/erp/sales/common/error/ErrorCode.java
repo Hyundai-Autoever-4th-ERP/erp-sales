@@ -42,6 +42,7 @@ public enum ErrorCode {
     SALES_ORDER_INVALID_STATUS(HttpStatus.CONFLICT, "현재 요청서 상태에서는 할 수 없는 작업입니다."),
     SALES_ORDER_APPROVING(HttpStatus.CONFLICT, "승인 처리 중인 요청서는 취소하거나 반려할 수 없습니다. 승인을 다시 진행해 주세요."),
     SALES_ORDER_STILL_APPROVING(HttpStatus.CONFLICT, "재고가 부족하거나 창고를 쓸 수 없어 승인하지 못했습니다. 같은 요청서의 다른 승인 요청이 아직 처리 중이거나 결과를 알 수 없어 승인 처리 중으로 남겨 두었습니다. 잠시 후 상태를 확인하고, 승인 처리 중이면 재고가 채워진 뒤 다시 승인해 주세요."),
+    SALES_ORDER_ARRIVAL_MISMATCH(HttpStatus.CONFLICT, "처음 도착 확인한 수량·차이 사유와 다릅니다. 처음과 같은 내용으로 다시 확인하거나 처음 확인한 직원에게 문의해 주세요."),
     SALES_ORDER_NUMBER_CONFLICT(HttpStatus.CONFLICT, "다른 요청서와 요청 번호가 겹쳤습니다. 다시 시도해 주세요.");
 
     // 필드

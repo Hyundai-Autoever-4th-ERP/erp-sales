@@ -13,7 +13,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -628,7 +631,7 @@ class SalesOrderTest {
         SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
         LocalDateTime receivedAt = NOW.plusDays(2);
 
-        salesOrder.startReceiving("BR002", "김지점", receivedAt);
+        salesOrder.startReceiving("BR002", "김지점", receivedAt, asShipped(salesOrder));
         salesOrder.receive();
 
         assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
@@ -642,9 +645,9 @@ class SalesOrderTest {
     @DisplayName("이미 도착 확인을 시작했으면 다른 직원이 다시 시작해도 처음 수령자·시각이 남는다")
     void startReceiving_again() {
         SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
-        salesOrder.startReceiving("BR002", "김지점", NOW);
+        salesOrder.startReceiving("BR002", "김지점", NOW, asShipped(salesOrder));
 
-        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5));
+        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5), asShipped(salesOrder));
 
         assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
         assertThat(salesOrder.isReceivingStarted()).isTrue();
@@ -662,7 +665,8 @@ class SalesOrderTest {
 
         for (SalesOrder salesOrder : List.of(requested, approved, received)) {
             SalesOrderStatus before = salesOrder.getStatus();
-            assertError(() -> salesOrder.startReceiving("BR002", "김지점", NOW), ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(() -> salesOrder.startReceiving("BR002", "김지점", NOW, asShipped(salesOrder)),
+                    ErrorCode.SALES_ORDER_INVALID_STATUS);
             assertError(salesOrder::receive, ErrorCode.SALES_ORDER_INVALID_STATUS);
             assertThat(salesOrder.getStatus()).isEqualTo(before);
         }
@@ -675,6 +679,90 @@ class SalesOrderTest {
 
         assertError(salesOrder::receive, ErrorCode.SALES_ORDER_INVALID_STATUS);
         assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+    }
+
+    @Test
+    @DisplayName("도착 수량이 출고 수량과 다르면 차이 사유와 함께 품목별 도착 수량이 남는다")
+    void startReceiving_withDiscrepancy() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(
+                line("OIL-FLT-001", "오일필터", "3200", 3),
+                line("AIR-FLT-001", "에어필터", "8000", 1)))));
+
+        salesOrder.startReceiving("BR002", "김지점", NOW, new ArrivalCheck(
+                Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 0), ArrivalDiscrepancyReason.MISSING, "박스 하나 누락"));
+        salesOrder.receive();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(2, 0);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isEqualTo(ArrivalDiscrepancyReason.MISSING);
+        assertThat(salesOrder.getReceiveMemo()).isEqualTo("박스 하나 누락");
+    }
+
+    @Test
+    @DisplayName("출고 수량대로 도착하면 차이 사유 없이 도착 수량이 출고 수량과 같게 남고 빈 메모는 저장하지 않는다")
+    void startReceiving_asShipped() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+
+        salesOrder.startReceiving("BR002", "김지점", NOW,
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3), null, "  "));
+
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(3);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isNull();
+        assertThat(salesOrder.getReceiveMemo()).isNull();
+    }
+
+    @Test
+    @DisplayName("도착 검수 내용이 규칙에 맞지 않으면 400이고 도착 확인이 시작되지 않는다")
+    void startReceiving_invalidArrival() {
+        Map<String, Integer> extraSku = new HashMap<>(Map.of("OIL-FLT-001", 3, "AIR-FLT-001", 1));
+        extraSku.put("BRK-PAD-001", 1);
+        List<ArrivalCheck> invalidArrivals = List.of(
+                new ArrivalCheck(null, null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 4, "AIR-FLT-001", 1), null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", -1, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.MISSING, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3), null, null),
+                new ArrivalCheck(extraSku, null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3, "BRK-PAD-001", 1), null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 1), null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.DAMAGED, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.OTHER, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.OTHER, " "),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3, "AIR-FLT-001", 1), null, "a".repeat(501)));
+
+        for (ArrivalCheck arrival : invalidArrivals) {
+            SalesOrder salesOrder = shipped(approved(request(List.of(
+                    line("OIL-FLT-001", "오일필터", "3200", 3),
+                    line("AIR-FLT-001", "에어필터", "8000", 1)))));
+
+            assertError(() -> salesOrder.startReceiving("BR002", "김지점", NOW, arrival), ErrorCode.INVALID_REQUEST);
+            assertThat(salesOrder.isReceivingStarted()).isFalse();
+            assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsOnlyNulls();
+        }
+    }
+
+    @Test
+    @DisplayName("도착 확인을 시작한 뒤 다른 도착 수량이나 차이 사유로 다시 확인하면 409이고 처음 내용이 남는다")
+    void startReceiving_againWithDifferentArrival() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+        salesOrder.startReceiving("BR002", "김지점", NOW,
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, null));
+
+        List<ArrivalCheck> differentArrivals = List.of(
+                new ArrivalCheck(Map.of("OIL-FLT-001", 1), ArrivalDiscrepancyReason.DAMAGED, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.MISSING, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, "포장 찢어짐"),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3), null, null));
+        for (ArrivalCheck arrival : differentArrivals) {
+            assertError(() -> salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5), arrival),
+                    ErrorCode.SALES_ORDER_ARRIVAL_MISMATCH);
+        }
+        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, ""));
+
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(2);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isEqualTo(ArrivalDiscrepancyReason.DAMAGED);
+        assertThat(salesOrder.getReceiveMemo()).isNull();
     }
 
     private SalesOrder request(List<RequestLine> lines) {
@@ -699,9 +787,14 @@ class SalesOrderTest {
     }
 
     private SalesOrder received(SalesOrder salesOrder) {
-        salesOrder.startReceiving("BR002", "김지점", NOW);
+        salesOrder.startReceiving("BR002", "김지점", NOW, asShipped(salesOrder));
         salesOrder.receive();
         return salesOrder;
+    }
+
+    private ArrivalCheck asShipped(SalesOrder salesOrder) {
+        return new ArrivalCheck(salesOrder.getLines().stream()
+                .collect(Collectors.toMap(SalesOrderLine::getSku, SalesOrderLine::getQuantity)), null, null);
     }
 
     private RequestLine line(String sku, String name, String unitPrice, int quantity) {

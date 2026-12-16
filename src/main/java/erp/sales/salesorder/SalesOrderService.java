@@ -355,7 +355,8 @@ public class SalesOrderService {
                 throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
             }
 
-            salesOrder.startReceiving(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+            salesOrder.startReceiving(user.employeeNumber(), user.name(),
+                    LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), asShipped(salesOrder));
             salesOrderRepository.flush();
             return new ReceivingAttempt(salesOrder.getBranchCode(), salesOrder.getReceivedBy(),
                     toReceivedItems(salesOrder));
@@ -463,8 +464,15 @@ public class SalesOrderService {
     // 요청서 품목 → Inventory 지점 입고 품목 (전량 수령: 받은 수량 = 요청 수량)
     private List<ReceivedItem> toReceivedItems(SalesOrder salesOrder) {
         return salesOrder.getLines().stream()
-                .map(line -> new ReceivedItem(line.getSku(), line.getQuantity()))
+                .map(line -> new ReceivedItem(line.getSku(), line.getReceivedQuantity()))
                 .toList();
+    }
+
+    // 출고 수량 그대로 도착한 것으로 보는 검수 내용
+    private ArrivalCheck asShipped(SalesOrder salesOrder) {
+        Map<String, Integer> receivedQuantities = salesOrder.getLines().stream()
+                .collect(Collectors.toMap(SalesOrderLine::getSku, SalesOrderLine::getQuantity));
+        return new ArrivalCheck(receivedQuantities, null, null);
     }
 
     // 승인·반려할 요청서 (본사 전용이라 지점 범위는 보지 않고, 임시저장은 본사에 없는 것과 같게 404)
