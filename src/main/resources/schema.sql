@@ -119,4 +119,68 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS receive_memo VARCHAR(500);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);
 
+-- 업무 변경이 커밋된 뒤에만 전송기가 이 행을 볼 수 있다.
+CREATE TABLE IF NOT EXISTS notification_outbox (
+    event_id VARCHAR(100) PRIMARY KEY,
+    event_type VARCHAR(40) NOT NULL,
+    source_id TEXT NOT NULL,
+    recipient VARCHAR(40),
+    occurred_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    recipients TEXT[],
+    status VARCHAR(16) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'PROCESSING', 'RETRY', 'SENT', 'FAILED')),
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    last_error VARCHAR(60)
+);
+
+CREATE INDEX IF NOT EXISTS idx_notification_outbox_due
+    ON notification_outbox (next_attempt_at)
+    WHERE status IN ('PENDING', 'RETRY', 'PROCESSING');
+
+CREATE OR REPLACE FUNCTION enqueue_sales_notification() RETURNS TRIGGER
+LANGUAGE plpgsql AS '
+DECLARE
+    kind TEXT;
+    happened TIMESTAMP;
+BEGIN
+    IF NEW.status = ''REQUESTED'' AND (TG_OP = ''INSERT'' OR OLD.status = ''DRAFT'') THEN
+        kind := ''SO_REQUESTED'';
+        happened := NEW.requested_at;
+    ELSIF TG_OP <> ''UPDATE'' OR OLD.status = NEW.status THEN
+        RETURN NEW;
+    ELSIF NEW.status = ''APPROVED'' THEN
+        kind := ''SO_APPROVED'';
+        happened := NEW.approved_at;
+    ELSIF NEW.status = ''REJECTED'' THEN
+        kind := ''SO_REJECTED'';
+        happened := NEW.rejected_at;
+    ELSIF NEW.status = ''SHIPPED'' THEN
+        kind := ''SO_SHIPPED'';
+        happened := NEW.shipped_at;
+    ELSIF NEW.status = ''RECEIVED'' THEN
+        kind := ''SO_ARRIVED'';
+        happened := NEW.received_at;
+    ELSE
+        RETURN NEW;
+    END IF;
+
+    INSERT INTO notification_outbox (event_id, event_type, source_id, recipient, occurred_at)
+    VALUES (kind || '':'' || NEW.so_number, kind, NEW.so_number,
+            CASE WHEN kind <> ''SO_REQUESTED'' THEN NEW.requested_by END,
+            happened AT TIME ZONE ''Asia/Seoul'')
+    ON CONFLICT (event_id) DO NOTHING;
+    RETURN NEW;
+EXCEPTION WHEN OTHERS THEN
+    -- 알림 저장 장애로 본 업무까지 롤백하지 않는다. 업무 데이터는 로그에 남기지 않는다.
+    RAISE WARNING ''notification_outbox sales failed (SQLSTATE %)'', SQLSTATE;
+    RETURN NEW;
+END;
+';
+
+CREATE OR REPLACE TRIGGER enqueue_sales_notification
+    AFTER INSERT OR UPDATE OF status ON sales_orders
+    FOR EACH ROW EXECUTE FUNCTION enqueue_sales_notification();
+
 COMMIT;
