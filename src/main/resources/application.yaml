@@ -24,3 +24,7 @@ server:
 item:
   # Item 서비스 주소. 개발 서버는 Docker 서비스명으로 직접 호출한다 (Item이 erp-sales의 직접 호출을 허용)
   base-url: ${ITEM_SERVICE_URL:http://erp-item:8082}
+
+inventory:
+  # Inventory 서비스 주소. 개발 서버는 Docker 서비스명으로 직접 호출한다 (/internal 경로는 Gateway를 거치지 않는다)
+  base-url: ${INVENTORY_SERVICE_URL:http://erp-inventory:8083}

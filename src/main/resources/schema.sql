@@ -70,6 +70,51 @@ WHERE so.total_amount IS NULL;
 ALTER TABLE sales_orders ALTER COLUMN priority SET NOT NULL;
 ALTER TABLE sales_orders ALTER COLUMN total_amount SET NOT NULL;
 
+-- 지점 취소 정보 (취소 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS cancel_reason VARCHAR(200);
+
+-- 본사 승인 정보 (승인 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP;
+
+-- 승인할 때 재고를 잡은 본사 창고와 Inventory 예약 ID (승인 처리 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS from_warehouse_code VARCHAR(60);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS reservation_id BIGINT;
+-- 승인 처리 중 시도 기록: 결과를 기다리는 시도 수, 결과를 모르고 끝난 시도가 있었는지
+-- (진행 중이거나 결과를 모르는 시도 없이 모두 거절됐을 때만 승인 대기로 되돌리기 위해)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approval_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS approval_unknown BOOLEAN NOT NULL DEFAULT false;
+-- 예전 ERD의 출발·도착 창고 짝 제약 제거 (도착 창고는 branch_code로 대신하고 출발 창고만 채운다)
+ALTER TABLE sales_orders DROP CONSTRAINT IF EXISTS sales_orders_warehouse_pair;
+
+-- 본사 반려 정보 (반려 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS rejected_at TIMESTAMP;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS reject_reason VARCHAR(200);
+
+-- 본사 출고 정보 (출고 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMP;
+
+-- 지점 도착 확인 정보 (도착 확인 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_at TIMESTAMP;
+
+-- 지점 도착 검수: 품목별 도착 수량, 차이 사유·메모 (도착 확인을 시작할 때 채운다)
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS received_quantity INTEGER;
+ALTER TABLE sales_order_lines DROP CONSTRAINT IF EXISTS sales_order_lines_received_quantity_check;
+ALTER TABLE sales_order_lines ADD CONSTRAINT sales_order_lines_received_quantity_check
+    CHECK (received_quantity IS NULL OR (received_quantity >= 0 AND received_quantity <= quantity));
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS receive_discrepancy_reason VARCHAR(16);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS receive_memo VARCHAR(500);
+
 -- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)
 CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);

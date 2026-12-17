@@ -21,6 +21,18 @@ IntelliJ에서는 프로젝트 SDK와 Gradle JVM을 25로 설정하고 `SalesApp
 - API 문서 [Swagger UI](http://localhost:8085/swagger-ui/index.html)
 - 테스트는 로컬 DB를 실행한 상태에서 `./gradlew test`로 확인합니다.
 
+## 다른 서비스 연동
+
+| 서비스 | 쓰는 곳 | 주소 환경변수 (기본값) |
+| --- | --- | --- |
+| Item | 요청서 작성·초안 수정 때 부품명·단위·단가 스냅샷 | `ITEM_SERVICE_URL` (`http://erp-item:8082`) |
+| Inventory | 승인 때 공급 본사 창고 조회·재고 예약, 출고 때 예약 확정(본사 재고 차감) | `INVENTORY_SERVICE_URL` (`http://erp-inventory:8083`) |
+
+- `local`·`test` 프로필은 실제 서비스를 부르지 않고 고정 응답(`FixedItemClient`, `FixedInventoryClient`)을 씁니다.
+- 상태 흐름: `REQUESTED` → 승인 시작 `APPROVING` → 예약 성공 `APPROVED` → 출고 `SHIPPED` → 지점 도착 `RECEIVED`
+- 승인 중 재고 처리 결과를 받지 못하면 `APPROVING`으로 남습니다. 지점 취소·본사 반려가 막히고, 본사가 다시 승인하면 같은 예약으로 승인됩니다.
+- `SalesOrderApproveIntegrationTest`는 승인을 여러 트랜잭션으로 나눠 확인하므로 롤백하지 않습니다. 로컬 DB에 `SO-APV-`로 시작하는 요청서를 만들고 테스트 앞뒤로 지웁니다.
+
 ## 팀 개발 서버에서 확인하기
 
 | 확인할 내용 | 확인 방법 |

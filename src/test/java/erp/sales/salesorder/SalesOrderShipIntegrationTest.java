@@ -1,0 +1,382 @@
+package erp.sales.salesorder;
+
+import com.jayway.jsonpath.JsonPath;
+import erp.sales.client.inventory.InventoryClient;
+import erp.sales.common.error.BusinessException;
+import erp.sales.common.error.ErrorCode;
+import erp.sales.support.TestTokens;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+class SalesOrderShipIntegrationTest {
+
+    static final String URL = "/api/v1/sales-orders";
+    static final String SO_PREFIX = "SO-SHP-";
+    static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Seoul");
+    static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 10, 30, 15);
+    static final LocalDate TODAY = NOW.toLocalDate();
+
+    @Autowired
+    WebApplicationContext context;
+
+    @Autowired
+    JdbcTemplate jdbcTemplate;
+
+    @MockitoBean
+    InventoryClient inventoryClient;
+
+    MockMvc mockMvc;
+
+    @BeforeEach
+    void setUp() {
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .defaultRequest(get("/").header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("HQ_STAFF")))
+                .build();
+        deleteFixtures();
+
+        insertOrder("SO-SHP-0001", "APPROVED", 7L);
+        insertOrder("SO-SHP-0002", "APPROVED", null);
+        insertOrder("SO-SHP-0003", "REQUESTED", null);
+        insertOrder("SO-SHP-0004", "APPROVING", null);
+        insertOrder("SO-SHP-0005", "SHIPPED", 8L);
+        insertOrder("SO-SHP-0006", "DRAFT", null);
+    }
+
+    @AfterEach
+    void tearDown() {
+        deleteFixtures();
+    }
+
+    @Test
+    @DisplayName("본사 직원이 승인된 요청서를 출고하면 재고 예약을 확정하고 SHIPPED가 되며 출고자·시각이 남는다")
+    void ship() throws Exception {
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.fromWarehouseCode").value("WH-HQ-001"))
+                .andExpect(jsonPath("$.data.shippedBy").value("HQ002"))
+                .andExpect(jsonPath("$.data.shippedByName").value("박철수"))
+                .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()));
+
+        verify(inventoryClient).confirmReservation(7L, "HQ002");
+        Map<String, Object> row = savedRow("SO-SHP-0001");
+        assertThat(row).containsEntry("status", "SHIPPED").containsEntry("shipped_by", "HQ002");
+        assertThat(row.get("shipped_at")).isNotNull();
+    }
+
+    @Test
+    @DisplayName("출고한 요청서를 새 버전으로 다시 출고하면 409이고 재고는 한 번만 확정한다")
+    void ship_twice() throws Exception {
+        String response = ship("SO-SHP-0001", 0)
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        Number latestVersion = JsonPath.read(response, "$.data.version");
+
+        ship("SO-SHP-0001", latestVersion.longValue())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
+
+        verify(inventoryClient).confirmReservation(7L, "HQ002");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HQ_MANAGER", "ADMIN", "BRANCH_MANAGER", "BRANCH_STAFF"})
+    @DisplayName("본사 직원이 아니면 출고할 수 없어 403이고 재고를 건드리지 않는다")
+    void ship_forbidden(String role) throws Exception {
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(role))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+
+        verifyNoInteractions(inventoryClient);
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SO-SHP-0003", "SO-SHP-0004", "SO-SHP-0005"})
+    @DisplayName("승인 대기·승인 처리 중·출고된 요청서를 출고하면 Inventory를 부르지 않고 409를 반환한다")
+    void ship_invalidStatus(String soNumber) throws Exception {
+        ship(soNumber, 0)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
+
+        verifyNoInteractions(inventoryClient);
+    }
+
+    @Test
+    @DisplayName("임시저장·없는 요청서를 출고하면 404를 반환한다")
+    void ship_notFound() throws Exception {
+        ship("SO-SHP-0006", 0)
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_NOT_FOUND"));
+        ship("SO-SHP-9999", 0)
+                .andExpect(status().isNotFound());
+
+        verifyNoInteractions(inventoryClient);
+    }
+
+    @Test
+    @DisplayName("화면을 연 뒤 버전이 바뀌었으면 Inventory를 부르지 않고 409 동시 수정을 반환한다")
+    void ship_staleVersion() throws Exception {
+        ship("SO-SHP-0001", 5)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+
+        verifyNoInteractions(inventoryClient);
+    }
+
+    @Test
+    @DisplayName("version을 보내지 않으면 400을 반환한다")
+    void ship_missingVersion() throws Exception {
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(inventoryClient);
+    }
+
+    @Test
+    @DisplayName("재고 예약 없이 승인된 요청서는 Inventory를 부르지 않고 409를 반환한다")
+    void ship_withoutReservation() throws Exception {
+        ship("SO-SHP-0002", 0)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_RESERVATION_INVALID"));
+
+        verifyNoInteractions(inventoryClient);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INVENTORY_SERVICE_UNAVAILABLE", "SALES_ORDER_RESERVATION_INVALID"})
+    @DisplayName("예약 확정이 실패하면 그 오류를 반환하고 요청서는 APPROVED로 남는다")
+    void ship_confirmFailed(String errorCode) throws Exception {
+        willThrow(new BusinessException(ErrorCode.valueOf(errorCode)))
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().is(ErrorCode.valueOf(errorCode).getStatus().value()))
+                .andExpect(jsonPath("$.error.code").value(errorCode));
+
+        assertThat(savedRow("SO-SHP-0001"))
+                .containsEntry("status", "APPROVED")
+                .containsEntry("shipped_by", "HQ002");
+        mockMvc.perform(get(URL + "/SO-SHP-0001"))
+                .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.shippedBy").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("재고 확정 응답을 받지 못해 다른 직원이 같은 화면에서 다시 출고하면, 처음 출고자로 재고 확정을 요청하고 처음 출고자·시각이 남는다")
+    void ship_retryByOtherStaff_keepsFirstShipper() throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("INVENTORY_SERVICE_UNAVAILABLE"));
+
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.shippedBy").value("HQ002"))
+                .andExpect(jsonPath("$.data.shippedByName").value("박철수"))
+                .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()));
+
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+        verify(inventoryClient, never()).confirmReservation(7L, "HQ004");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, 1})
+    @DisplayName("재고 확정 응답을 받지 못한 뒤에는 처음 누른 화면의 버전이나 새로고침한 화면의 버전으로 다시 출고할 수 있다")
+    void ship_retryWithIssuedVersion(long retryVersion) throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isServiceUnavailable());
+        assertThat(savedVersion("SO-SHP-0001")).isEqualTo(1L);
+
+        ship("SO-SHP-0001", retryVersion)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"));
+
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {999, 2, -1})
+    @DisplayName("재고 확정 응답을 받지 못한 뒤 발급된 적 없는 버전으로 다시 출고하면 Inventory를 부르지 않고 409 동시 수정을 반환한다")
+    void ship_retryWithUnissuedVersion(long retryVersion) throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+        ship("SO-SHP-0001", 0)
+                .andExpect(status().isServiceUnavailable());
+
+        ship("SO-SHP-0001", retryVersion)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
+
+        verify(inventoryClient, times(1)).confirmReservation(anyLong(), anyString());
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED");
+        assertThat(savedVersion("SO-SHP-0001")).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("재고 확정 응답을 기다리는 사이 다른 직원이 출고를 끝내고 앞 요청에 통신 오류가 나면, 앞 요청도 503이 아니라 출고된 상세를 받는다")
+    void ship_unknownResultAfterOtherStaffShipped() throws Exception {
+        CountDownLatch firstCalled = new CountDownLatch(1);
+        CountDownLatch secondDone = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        willAnswer(invocation -> {
+            if (calls.incrementAndGet() == 1) {
+                firstCalled.countDown();
+                secondDone.await(10, TimeUnit.SECONDS);
+                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+            }
+            return null;
+        }).given(inventoryClient).confirmReservation(anyLong(), anyString());
+
+        CompletableFuture<MockHttpServletResponse> first =
+                CompletableFuture.supplyAsync(() -> shipResponse(TestTokens.bearer("HQ_STAFF")));
+        assertThat(firstCalled.await(10, TimeUnit.SECONDS)).isTrue();
+
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"));
+        secondDone.countDown();
+
+        MockHttpServletResponse firstResponse = first.get(10, TimeUnit.SECONDS);
+        String body = firstResponse.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(firstResponse.getStatus()).isEqualTo(200);
+        assertThat((String) JsonPath.read(body, "$.data.status")).isEqualTo("SHIPPED");
+        assertThat((String) JsonPath.read(body, "$.data.shippedBy")).isEqualTo("HQ002");
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "SHIPPED");
+    }
+
+    private static String otherStaff() {
+        Map<String, Object> claims = TestTokens.claims("HQ_STAFF");
+        claims.put("sub", "HQ004");
+        claims.put("name", "김재고");
+        return "Bearer " + TestTokens.token(claims);
+    }
+
+    private void deleteFixtures() {
+        jdbcTemplate.update("""
+                delete from sales_order_lines
+                where sales_order_id in (select id from sales_orders where so_number like ?)
+                """, SO_PREFIX + "%");
+        jdbcTemplate.update("delete from sales_orders where so_number like ?", SO_PREFIX + "%");
+    }
+
+    private ResultActions ship(String soNumber, long version) throws Exception {
+        return mockMvc.perform(post(URL + "/" + soNumber + "/ship")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"version": %d}""".formatted(version)));
+    }
+
+    private MockHttpServletResponse shipResponse(String authorization) {
+        try {
+            return mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                            .header(HttpHeaders.AUTHORIZATION, authorization)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"version": 0}"""))
+                    .andReturn().getResponse();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Long savedVersion(String soNumber) {
+        return jdbcTemplate.queryForObject("select version from sales_orders where so_number = ?", Long.class, soNumber);
+    }
+
+    private Map<String, Object> savedRow(String soNumber) {
+        return jdbcTemplate.queryForMap("select status, shipped_by, shipped_at from sales_orders where so_number = ?",
+                soNumber);
+    }
+
+    private void insertOrder(String soNumber, String status, Long reservationId) {
+        jdbcTemplate.update("""
+                insert into sales_orders (so_number, branch_code, status, requested_by, requested_by_name,
+                                          requested_at, requested_delivery_date, priority, total_quantity, total_amount,
+                                          from_warehouse_code, reservation_id)
+                values (?, 'WH-BR-001', ?, 'BR001', '이상철', ?, ?, 'NORMAL', 1, 3200, 'WH-HQ-001', ?)
+                """, soNumber, status, NOW, TODAY.plusDays(7), reservationId);
+        jdbcTemplate.update("""
+                insert into sales_order_lines (sales_order_id, line_no, sku, name_snapshot, unit_snapshot,
+                                               unit_price_snapshot, quantity, priority)
+                values ((select id from sales_orders where so_number = ?), 1, 'OIL-FLT-001', '오일필터', 'EA', 3200, 1, 'NORMAL')
+                """, soNumber);
+    }
+
+    @TestConfiguration
+    static class FixedClockConfig {
+
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return Clock.fixed(NOW.atZone(BUSINESS_ZONE).toInstant(), BUSINESS_ZONE);
+        }
+    }
+}
