@@ -116,12 +116,12 @@ public class HttpInventoryClient implements InventoryClient {
     // POST /internal/inventory/reservations/{reservationId}/confirm (200 확정 성공 또는 이미 확정된 예약 → 성공)
     // 예약 없음(404)·해제된 예약이나 이미 즉시 출고로 쓰인 번호(409)는 409, 그 밖의 응답·타임아웃·연결 실패는 503
     @Override
-    public void confirmReservation(Long reservationId, String performedBy) {
+    public void confirmReservation(Long reservationId, String performedBy, String performedByName) {
         try {
             restClient.post()
                     .uri("/internal/inventory/reservations/{reservationId}/confirm", reservationId)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(new ConfirmRequest(performedBy))
+                    .body(new ConfirmRequest(performedBy, performedByName))
                     .retrieve()
                     .onStatus(status -> status.value() != 200, (request, errorResponse) -> {
                         String body = new String(errorResponse.getBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -144,12 +144,12 @@ public class HttpInventoryClient implements InventoryClient {
     // 그 밖의 응답(200·201이 아닌 2xx·3xx 포함)·타임아웃·연결 실패는 503
     @Override
     public void receiveAtBranch(String referenceNo, String receivingWarehouseCode, String performedBy,
-                                List<ReceivedItem> items) {
+                                String performedByName, List<ReceivedItem> items) {
         try {
             restClient.post()
                     .uri("/internal/inventory/outbounds/{referenceNo}/receive", referenceNo)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(new BranchInboundRequest(receivingWarehouseCode, performedBy, items))
+                    .body(new BranchInboundRequest(receivingWarehouseCode, performedBy, performedByName, items))
                     .retrieve()
                     .onStatus(status -> !isSuccess(status), (request, errorResponse) -> {
                         String body = new String(errorResponse.getBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -206,11 +206,12 @@ public class HttpInventoryClient implements InventoryClient {
     }
 
     // Inventory 예약 확정 요청 본문
-    record ConfirmRequest(String performedBy) {
+    record ConfirmRequest(String performedBy, String performedByName) {
     }
 
     // Inventory 지점 입고 요청 본문 (출고 번호는 주소로 보낸다)
-    record BranchInboundRequest(String receivingWarehouseCode, String performedBy, List<ReceivedItem> items) {
+    record BranchInboundRequest(String receivingWarehouseCode, String performedBy, String performedByName,
+                                List<ReceivedItem> items) {
     }
 
     // Inventory 응답에서 필요한 필드만 읽는다 ({success, data, error})

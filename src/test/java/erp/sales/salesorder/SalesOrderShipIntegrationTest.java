@@ -38,8 +38,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
@@ -102,7 +104,7 @@ class SalesOrderShipIntegrationTest {
                 .andExpect(jsonPath("$.data.shippedByName").value("박철수"))
                 .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()));
 
-        verify(inventoryClient).confirmReservation(7L, "HQ002");
+        verify(inventoryClient).confirmReservation(7L, "HQ002", "박철수");
         Map<String, Object> row = savedRow("SO-SHP-0001");
         assertThat(row).containsEntry("status", "SHIPPED").containsEntry("shipped_by", "HQ002");
         assertThat(row.get("shipped_at")).isNotNull();
@@ -120,7 +122,7 @@ class SalesOrderShipIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
 
-        verify(inventoryClient).confirmReservation(7L, "HQ002");
+        verify(inventoryClient).confirmReservation(7L, "HQ002", "박철수");
     }
 
     @ParameterizedTest
@@ -199,7 +201,7 @@ class SalesOrderShipIntegrationTest {
     @DisplayName("예약 확정이 실패하면 그 오류를 반환하고 요청서는 APPROVED로 남는다")
     void ship_confirmFailed(String errorCode) throws Exception {
         willThrow(new BusinessException(ErrorCode.valueOf(errorCode)))
-                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+                .given(inventoryClient).confirmReservation(anyLong(), anyString(), any());
 
         ship("SO-SHP-0001", 0)
                 .andExpect(status().is(ErrorCode.valueOf(errorCode).getStatus().value()))
@@ -218,7 +220,7 @@ class SalesOrderShipIntegrationTest {
     void ship_retryByOtherStaff_keepsFirstShipper() throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
                 .willDoNothing()
-                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+                .given(inventoryClient).confirmReservation(anyLong(), anyString(), any());
 
         ship("SO-SHP-0001", 0)
                 .andExpect(status().isServiceUnavailable())
@@ -235,8 +237,9 @@ class SalesOrderShipIntegrationTest {
                 .andExpect(jsonPath("$.data.shippedByName").value("박철수"))
                 .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()));
 
-        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
-        verify(inventoryClient, never()).confirmReservation(7L, "HQ004");
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002", "박철수");
+        verify(inventoryClient, never()).confirmReservation(eq(7L), eq("HQ004"), any());
+        verify(inventoryClient, never()).confirmReservation(anyLong(), anyString(), eq("김재고"));
     }
 
     @ParameterizedTest
@@ -245,7 +248,7 @@ class SalesOrderShipIntegrationTest {
     void ship_retryWithIssuedVersion(long retryVersion) throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
                 .willDoNothing()
-                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+                .given(inventoryClient).confirmReservation(anyLong(), anyString(), any());
         ship("SO-SHP-0001", 0)
                 .andExpect(status().isServiceUnavailable());
         assertThat(savedVersion("SO-SHP-0001")).isEqualTo(1L);
@@ -254,7 +257,7 @@ class SalesOrderShipIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"));
 
-        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002", "박철수");
     }
 
     @ParameterizedTest
@@ -262,7 +265,7 @@ class SalesOrderShipIntegrationTest {
     @DisplayName("재고 확정 응답을 받지 못한 뒤 발급된 적 없는 버전으로 다시 출고하면 Inventory를 부르지 않고 409 동시 수정을 반환한다")
     void ship_retryWithUnissuedVersion(long retryVersion) throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
-                .given(inventoryClient).confirmReservation(anyLong(), anyString());
+                .given(inventoryClient).confirmReservation(anyLong(), anyString(), any());
         ship("SO-SHP-0001", 0)
                 .andExpect(status().isServiceUnavailable());
 
@@ -270,7 +273,7 @@ class SalesOrderShipIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
 
-        verify(inventoryClient, times(1)).confirmReservation(anyLong(), anyString());
+        verify(inventoryClient, times(1)).confirmReservation(anyLong(), anyString(), any());
         assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED");
         assertThat(savedVersion("SO-SHP-0001")).isEqualTo(1L);
     }
@@ -288,7 +291,7 @@ class SalesOrderShipIntegrationTest {
                 throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
             }
             return null;
-        }).given(inventoryClient).confirmReservation(anyLong(), anyString());
+        }).given(inventoryClient).confirmReservation(anyLong(), anyString(), any());
 
         CompletableFuture<MockHttpServletResponse> first =
                 CompletableFuture.supplyAsync(() -> shipResponse(TestTokens.bearer("HQ_STAFF")));
@@ -308,7 +311,7 @@ class SalesOrderShipIntegrationTest {
         assertThat(firstResponse.getStatus()).isEqualTo(200);
         assertThat((String) JsonPath.read(body, "$.data.status")).isEqualTo("SHIPPED");
         assertThat((String) JsonPath.read(body, "$.data.shippedBy")).isEqualTo("HQ002");
-        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002");
+        verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002", "박철수");
         assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "SHIPPED");
     }
 

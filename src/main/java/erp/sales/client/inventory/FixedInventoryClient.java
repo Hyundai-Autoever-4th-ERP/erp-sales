@@ -26,11 +26,11 @@ public class FixedInventoryClient implements InventoryClient {
     }
 
     @Override
-    public void confirmReservation(Long reservationId, String performedBy) {
+    public void confirmReservation(Long reservationId, String performedBy, String performedByName) {
     }
 
     @Override
     public void receiveAtBranch(String referenceNo, String receivingWarehouseCode, String performedBy,
-                                List<ReceivedItem> items) {
+                                String performedByName, List<ReceivedItem> items) {
     }
 }
