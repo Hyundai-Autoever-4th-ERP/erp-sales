@@ -1,6 +1,7 @@
 package erp.sales.salesorder;
 
 import erp.sales.client.inventory.InventoryClient;
+import erp.sales.client.inventory.ReceivedItem;
 import erp.sales.client.inventory.ReservationItem;
 import erp.sales.client.item.ItemClient;
 import erp.sales.client.item.ItemInfo;
@@ -12,6 +13,8 @@ import erp.sales.salesorder.dto.response.StatusCounts;
 import org.springframework.data.domain.Page;
 import erp.sales.salesorder.dto.request.SalesOrderCreateRequest;
 import erp.sales.salesorder.dto.request.SalesOrderLineRequest;
+import erp.sales.salesorder.dto.request.SalesOrderReceiveItemRequest;
+import erp.sales.salesorder.dto.request.SalesOrderReceiveRequest;
 import erp.sales.salesorder.dto.request.SalesOrderSearchCondition;
 import erp.sales.salesorder.dto.request.SalesOrderUpdateRequest;
 import erp.sales.salesorder.dto.response.SalesOrderDetailResponse;
@@ -37,6 +40,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -299,8 +303,8 @@ public class SalesOrderService {
         // 1. 처음 출고하는 사람·시각을 저장하고, Inventory에 보낼 예약 ID와 출고자를 꺼내 둔다
         ShippingAttempt attempt = transaction.execute(status -> {
             SalesOrder salesOrder = findForReview(soNumber);
-            // 이미 출고를 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 출고할 때는 화면 버전을 비교하지 않는다
-            if (!salesOrder.isShippingStarted() && !salesOrder.getVersion().equals(version)) {
+            // 이미 출고를 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 출고할 때는 처음 누른 화면의 버전(현재 - 1)과 현재 버전만 받는다
+            if (!isRetryVersionAccepted(salesOrder.getVersion(), salesOrder.isShippingStarted(), version)) {
                 throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
             }
 
@@ -320,13 +324,113 @@ public class SalesOrderService {
 
         // 2. 재고 확정 (이미 확정된 예약이면 Inventory는 다시 빼지 않고 성공을 돌려준다)
         //    실패하면 APPROVED로 남고, 다시 출고하면 처음 출고자로 확정을 요청한다
-        inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+        try {
+            inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+        } catch (RuntimeException e) {
+            // Inventory가 거절했으면(예약이 없거나 확정할 수 없음) 결과가 분명하므로 그대로 돌려준다
+            if (e instanceof BusinessException rejected
+                    && rejected.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_INVALID) {
+                throw e;
+            }
+            // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 출고가 끝났을 수 있으므로 다시 읽는다
+            // 이미 출고됐으면 출고된 상세를 돌려주고, 아직 출고 대기면 결과를 모르는 그대로 오류를 돌려준다
+            SalesOrderDetailResponse alreadyShipped = transaction.execute(status -> {
+                SalesOrder salesOrder = findForReview(soNumber);
+                return salesOrder.getStatus() == SalesOrderStatus.SHIPPED
+                        || salesOrder.getStatus() == SalesOrderStatus.RECEIVED
+                        ? SalesOrderDetailResponse.from(salesOrder)
+                        : null;
+            });
+            if (alreadyShipped != null) {
+                return alreadyShipped;
+            }
+            throw e;
+        }
 
         // 3. 출고 완료 (다른 시도가 먼저 출고했으면 출고된 상세를 돌려준다)
         return transaction.execute(status -> {
             SalesOrder salesOrder = findForReview(soNumber);
             if (salesOrder.getStatus() != SalesOrderStatus.SHIPPED) {
                 salesOrder.ship();
+                salesOrderRepository.flush();
+            }
+            return SalesOrderDetailResponse.from(salesOrder);
+        });
+    }
+
+    // 도착 확인: SHIPPED → RECEIVED (지점 사용자, 자기 지점 요청서만)
+    // 출고된 물품이 지점에 도착하면 Inventory에서 지점 창고 재고를 늘린다 (품목별 도착 수량만큼)
+    // 지점 재고 반영 결과를 모르고 끝나 다른 직원이 다시 확인해도 두 서비스의 수령자가 같도록,
+    // 처음 도착 확인을 누른 사람·시각을 먼저 저장하고 Inventory에는 매번 그 사람으로 지점 입고를 요청한다
+    // 배송 중에는 도착 확인 말고 갈 상태가 없어 중간 상태 없이 SHIPPED로 두고 다시 확인하면 된다
+    // 지점 입고가 거절되면 반영되지 않은 것이므로 시작 기록을 지워 도착 수량을 다시 입력하게 한다
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SalesOrderDetailResponse receiveSalesOrder(String soNumber, SalesOrderReceiveRequest request, AuthUser user) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        Long version = request.version();
+        // 같은 SKU가 두 줄이면 400 (요청서를 읽기 전에)
+        ArrivalCheck arrival = toArrivalCheck(request);
+
+        // 1. 처음 도착 확인한 사람·시각을 저장하고, Inventory에 보낼 지점 창고·수령자·품목을 꺼내 둔다
+        ReceivingAttempt attempt = transaction.execute(status -> {
+            SalesOrder salesOrder = findForArrival(soNumber, user);
+            // 이미 도착 확인을 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 확인할 때는 처음 누른 화면의 버전(현재 - 1)과 현재 버전만 받는다
+            if (!isRetryVersionAccepted(salesOrder.getVersion(), salesOrder.isReceivingStarted(), version)) {
+                throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+            }
+            // Inventory를 부르기 전에 상태부터 확인한다
+            if (salesOrder.getStatus() != SalesOrderStatus.SHIPPED) {
+                throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+            }
+
+            salesOrder.startReceiving(user.employeeNumber(), user.name(),
+                    LocalDateTime.now(clock.withZone(BUSINESS_ZONE)), arrival);
+            salesOrderRepository.flush();
+            return new ReceivingAttempt(salesOrder.getBranchCode(), salesOrder.getReceivedBy(),
+                    salesOrder.getReceivedByName(), salesOrder.getReceivedAt(), toReceivedItems(salesOrder));
+        });
+
+        // 2. 지점 입고 (요청 번호가 출고 번호이고, 같은 내용으로 다시 요청하면 Inventory는 다시 늘리지 않는다)
+        //    결과를 모르면(503) SHIPPED로 남고 다시 확인하면 처음 수령자로 지점 입고를 요청한다, 거절되면 시작 기록을 지운다
+        try {
+            inventoryClient.receiveAtBranch(soNumber, attempt.branchCode(), attempt.receivedBy(), attempt.items());
+        } catch (RuntimeException e) {
+            // Inventory가 거절했으면(출고 기록과 맞지 않음) 결과가 분명하므로 그대로 돌려준다
+            if (e instanceof BusinessException rejected
+                    && rejected.getErrorCode() == ErrorCode.SALES_ORDER_ARRIVAL_REJECTED) {
+                // 이 내용으로는 지점 재고에 반영되지 않으므로, 시작 기록을 지워 도착 수량을 다시 입력할 수 있게 한다
+                // 그사이 다른 시도가 도착을 끝냈으면 그대로 둔다
+                transaction.executeWithoutResult(status -> {
+                    SalesOrder salesOrder = findForArrival(soNumber, user);
+                    if (salesOrder.getStatus() == SalesOrderStatus.SHIPPED && salesOrder.isReceivingStarted()) {
+                        salesOrder.cancelReceiving();
+                        salesOrderRepository.flush();
+                    }
+                });
+                throw e;
+            }
+            // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 도착 확인이 끝났을 수 있으므로 다시 읽는다
+            // 이미 도착했으면 도착한 상세를 돌려주고, 아직 배송 중이면 결과를 모르는 그대로 오류를 돌려준다
+            SalesOrderDetailResponse alreadyReceived = transaction.execute(status -> {
+                SalesOrder salesOrder = findForArrival(soNumber, user);
+                return salesOrder.getStatus() == SalesOrderStatus.RECEIVED
+                        ? SalesOrderDetailResponse.from(salesOrder)
+                        : null;
+            });
+            if (alreadyReceived != null) {
+                return alreadyReceived;
+            }
+            throw e;
+        }
+
+        // 3. 도착 완료 (다른 시도가 먼저 끝냈으면 도착한 상세를 돌려준다)
+        return transaction.execute(status -> {
+            SalesOrder salesOrder = findForArrival(soNumber, user);
+            if (salesOrder.getStatus() != SalesOrderStatus.RECEIVED) {
+                // 지점 재고에는 이 시도의 내용이 반영됐으므로, 그사이 다른 시도의 거절로 시작 기록이 지워졌어도 이 값으로 남긴다
+                salesOrder.recordAcceptedArrival(attempt.receivedBy(), attempt.receivedByName(), attempt.receivedAt(),
+                        arrival);
+                salesOrder.receive();
                 salesOrderRepository.flush();
             }
             return SalesOrderDetailResponse.from(salesOrder);
@@ -405,6 +509,45 @@ public class SalesOrderService {
         return salesOrder.getLines().stream()
                 .map(line -> new ReservationItem(line.getSku(), line.getQuantity()))
                 .toList();
+    }
+
+    // 도착 확인할 요청서 (지점 사용자는 자기 지점 요청서만, 다른 지점이면 404)
+    // 행을 잠가서 같은 요청서에 도착 확인이 동시에 들어오면 앞 요청이 끝날 때까지 기다리게 한다
+    // 화면 버전 비교는 도착 확인을 시작했는지에 따라 서비스에서 한다
+    private SalesOrder findForArrival(String soNumber, AuthUser user) {
+        String scope = branchScope(user);
+        return salesOrderRepository.findForUpdateBySoNumber(soNumber)
+                .filter(order -> scope == null || scope.equals(order.getBranchCode()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
+    }
+
+    // 요청서 품목 → Inventory 지점 입고 품목 (처음 도착 확인할 때 남긴 품목별 도착 수량)
+    private List<ReceivedItem> toReceivedItems(SalesOrder salesOrder) {
+        return salesOrder.getLines().stream()
+                .map(line -> new ReceivedItem(line.getSku(), line.getReceivedQuantity()))
+                .toList();
+    }
+
+    // 출고·도착 확인 요청의 화면 버전을 받을 수 있는지
+    // 시작 전: 지금 버전과 같아야 한다
+    // 시작한 뒤: 시작할 때 버전이 한 번 올라가고, 다시 시도해도 바뀌는 값이 없어 그대로다
+    //   그래서 처음 누른 화면의 버전(지금 - 1)과 새로고침한 화면의 버전(지금)만 받고, 그 밖의 값은 409
+    private boolean isRetryVersionAccepted(long current, boolean started, Long version) {
+        if (!started) {
+            return version == current;
+        }
+        return version == current || version == current - 1;
+    }
+
+    // 도착 확인 요청 → 도메인이 쓰는 검수 내용 (같은 SKU가 두 줄이면 400)
+    private ArrivalCheck toArrivalCheck(SalesOrderReceiveRequest request) {
+        Map<String, Integer> receivedQuantities = new HashMap<>();
+        for (SalesOrderReceiveItemRequest item : request.items()) {
+            if (receivedQuantities.put(item.sku(), item.receivedQuantity()) != null) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
+        }
+        return new ArrivalCheck(receivedQuantities, request.discrepancyReason(), request.memo());
     }
 
     // 승인·반려할 요청서 (본사 전용이라 지점 범위는 보지 않고, 임시저장은 본사에 없는 것과 같게 404)
@@ -576,5 +719,10 @@ public class SalesOrderService {
 
     // 출고 한 번의 시도: 확정할 예약 ID, 처음 출고자 사번
     private record ShippingAttempt(Long reservationId, String shippedBy) {
+    }
+
+    // 도착 확인 한 번의 시도: 받는 지점 창고, 처음 수령자 사번·이름·수령 시각, 받은 품목
+    private record ReceivingAttempt(String branchCode, String receivedBy, String receivedByName,
+                                    LocalDateTime receivedAt, List<ReceivedItem> items) {
     }
 }

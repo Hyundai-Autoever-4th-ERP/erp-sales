@@ -1,5 +1,6 @@
 package erp.sales.salesorder.dto.response;
 
+import erp.sales.salesorder.ArrivalDiscrepancyReason;
 import erp.sales.salesorder.SalesOrder;
 import erp.sales.salesorder.SalesOrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -63,6 +64,20 @@ public record SalesOrderDetailResponse(
         String shippedByName,
         @Schema(description = "출고 시각 (처음 출고를 누른 시각, 출고 전에는 null)", example = "2026-12-12T09:00:00", nullable = true)
         LocalDateTime shippedAt,
+        @Schema(description = "수령자 사번 (지점에서 처음 도착 확인을 누른 사람, 도착 전에는 null)", example = "BR001", nullable = true)
+        String receivedBy,
+        @Schema(description = "수령자 이름 (도착 확인 시점 이름, 도착 전에는 null)", example = "이상철", nullable = true)
+        String receivedByName,
+        @Schema(description = "수령 시각 (처음 도착 확인을 누른 시각, 도착 전에는 null)", example = "2026-12-13T10:00:00", nullable = true)
+        LocalDateTime receivedAt,
+        @Schema(description = "도착 확인을 시작했는지 (true인데 상태가 SHIPPED면 지점 재고 반영 결과를 받지 못한 것이므로, 아래 검수 내용 그대로 다시 도착 확인한다)",
+                example = "true")
+        boolean receivingStarted,
+        @Schema(description = "도착 차이 사유 (출고 수량과 다르게 도착한 품목이 있을 때, MISSING: 배송 누락, DAMAGED: 파손, OTHER: 기타. 도착 확인 전이나 차이가 없으면 null)",
+                example = "DAMAGED", nullable = true)
+        ArrivalDiscrepancyReason receiveDiscrepancyReason,
+        @Schema(description = "도착 메모 (도착 확인 전이나 메모가 없으면 null)", example = "박스 모서리 파손", nullable = true)
+        String receiveMemo,
         @Schema(description = "요청서 버전 (수정·제출·취소할 때 그대로 보내고, 성공하면 응답의 새 버전으로 바꾼다)", example = "0")
         Long version,
         @Schema(description = "품목 목록 (라인 번호 순)")
@@ -73,6 +88,11 @@ public record SalesOrderDetailResponse(
                 // 출고를 시작했지만 재고 확정 전(APPROVED)이면 출고자를 보여 주지 않는다
                 boolean shipped = salesOrder.getStatus() == SalesOrderStatus.SHIPPED
                         || salesOrder.getStatus() == SalesOrderStatus.RECEIVED;
+                // 도착 확인을 시작했지만 지점 재고 반영 전(SHIPPED)이면 수령자를 보여 주지 않는다
+                boolean received = salesOrder.getStatus() == SalesOrderStatus.RECEIVED;
+                // 검수 내용(도착 수량·차이 사유·메모)은 도착 확인을 시작하면 바로 보여 준다
+                // (지점 재고 반영 결과를 받지 못했을 때 다른 직원이 처음과 같은 내용으로 다시 확인할 수 있게)
+                boolean receivingStarted = salesOrder.isReceivingStarted();
                 return new SalesOrderDetailResponse(
                         salesOrder.getSoNumber(),
                         salesOrder.getBranchCode(),
@@ -100,7 +120,13 @@ public record SalesOrderDetailResponse(
                         shipped ? salesOrder.getShippedBy() : null,
                         shipped ? salesOrder.getShippedByName() : null,
                         shipped ? salesOrder.getShippedAt() : null,
+                        received ? salesOrder.getReceivedBy() : null,
+                        received ? salesOrder.getReceivedByName() : null,
+                        received ? salesOrder.getReceivedAt() : null,
+                        receivingStarted,
+                        receivingStarted ? salesOrder.getReceiveDiscrepancyReason() : null,
+                        receivingStarted ? salesOrder.getReceiveMemo() : null,
                         salesOrder.getVersion(),
-                        salesOrder.getLines().stream().map(SalesOrderLineResponse::from).toList());
+                        salesOrder.getLines().stream().map(line -> SalesOrderLineResponse.from(line, receivingStarted)).toList());
         }
 }

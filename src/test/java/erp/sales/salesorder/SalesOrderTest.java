@@ -13,7 +13,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -622,6 +625,207 @@ class SalesOrderTest {
         assertError(() -> salesOrder.cancel("BR001", "이상철", NOW, "필요 없음"), ErrorCode.SALES_ORDER_INVALID_STATUS);
     }
 
+    @Test
+    @DisplayName("출고된 요청서를 지점이 도착 확인하면 RECEIVED가 되고 도착 확인을 시작한 사람·시각이 남는다")
+    void receive() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+        LocalDateTime receivedAt = NOW.plusDays(2);
+
+        salesOrder.startReceiving("BR002", "김지점", receivedAt, asShipped(salesOrder));
+        salesOrder.receive();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getReceivedByName()).isEqualTo("김지점");
+        assertThat(salesOrder.getReceivedAt()).isEqualTo(receivedAt);
+        assertThat(salesOrder.getShippedBy()).isEqualTo("HQ003");
+    }
+
+    @Test
+    @DisplayName("이미 도착 확인을 시작했으면 다른 직원이 다시 시작해도 처음 수령자·시각이 남는다")
+    void startReceiving_again() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+        salesOrder.startReceiving("BR002", "김지점", NOW, asShipped(salesOrder));
+
+        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5), asShipped(salesOrder));
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+        assertThat(salesOrder.isReceivingStarted()).isTrue();
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getReceivedByName()).isEqualTo("김지점");
+        assertThat(salesOrder.getReceivedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("승인 대기·출고 대기·이미 도착한 요청서는 도착 확인할 수 없다")
+    void receive_notShipped() {
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder approved = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        SalesOrder received = received(shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))))));
+
+        for (SalesOrder salesOrder : List.of(requested, approved, received)) {
+            SalesOrderStatus before = salesOrder.getStatus();
+            assertError(() -> salesOrder.startReceiving("BR002", "김지점", NOW, asShipped(salesOrder)),
+                    ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(salesOrder::receive, ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertThat(salesOrder.getStatus()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    @DisplayName("도착 확인을 시작하지 않은 요청서는 바로 도착 완료할 수 없다")
+    void receive_notStarted() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+
+        assertError(salesOrder::receive, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+    }
+
+    @Test
+    @DisplayName("도착 수량이 출고 수량과 다르면 차이 사유와 함께 품목별 도착 수량이 남는다")
+    void startReceiving_withDiscrepancy() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(
+                line("OIL-FLT-001", "오일필터", "3200", 3),
+                line("AIR-FLT-001", "에어필터", "8000", 1)))));
+
+        salesOrder.startReceiving("BR002", "김지점", NOW, new ArrivalCheck(
+                Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 0), ArrivalDiscrepancyReason.MISSING, "박스 하나 누락"));
+        salesOrder.receive();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(2, 0);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isEqualTo(ArrivalDiscrepancyReason.MISSING);
+        assertThat(salesOrder.getReceiveMemo()).isEqualTo("박스 하나 누락");
+    }
+
+    @Test
+    @DisplayName("출고 수량대로 도착하면 차이 사유 없이 도착 수량이 출고 수량과 같게 남고 빈 메모는 저장하지 않는다")
+    void startReceiving_asShipped() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+
+        salesOrder.startReceiving("BR002", "김지점", NOW,
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3), null, "  "));
+
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(3);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isNull();
+        assertThat(salesOrder.getReceiveMemo()).isNull();
+    }
+
+    @Test
+    @DisplayName("도착 검수 내용이 규칙에 맞지 않으면 400이고 도착 확인이 시작되지 않는다")
+    void startReceiving_invalidArrival() {
+        Map<String, Integer> extraSku = new HashMap<>(Map.of("OIL-FLT-001", 3, "AIR-FLT-001", 1));
+        extraSku.put("BRK-PAD-001", 1);
+        List<ArrivalCheck> invalidArrivals = List.of(
+                new ArrivalCheck(null, null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 4, "AIR-FLT-001", 1), null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", -1, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.MISSING, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3), null, null),
+                new ArrivalCheck(extraSku, null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3, "BRK-PAD-001", 1), null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 1), null, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.DAMAGED, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.OTHER, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2, "AIR-FLT-001", 1), ArrivalDiscrepancyReason.OTHER, " "),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3, "AIR-FLT-001", 1), null, "a".repeat(501)));
+
+        for (ArrivalCheck arrival : invalidArrivals) {
+            SalesOrder salesOrder = shipped(approved(request(List.of(
+                    line("OIL-FLT-001", "오일필터", "3200", 3),
+                    line("AIR-FLT-001", "에어필터", "8000", 1)))));
+
+            assertError(() -> salesOrder.startReceiving("BR002", "김지점", NOW, arrival), ErrorCode.INVALID_REQUEST);
+            assertThat(salesOrder.isReceivingStarted()).isFalse();
+            assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsOnlyNulls();
+        }
+    }
+
+    @Test
+    @DisplayName("도착 확인을 시작한 뒤 다른 도착 수량이나 차이 사유로 다시 확인하면 409이고 처음 내용이 남는다")
+    void startReceiving_againWithDifferentArrival() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+        salesOrder.startReceiving("BR002", "김지점", NOW,
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, null));
+
+        List<ArrivalCheck> differentArrivals = List.of(
+                new ArrivalCheck(Map.of("OIL-FLT-001", 1), ArrivalDiscrepancyReason.DAMAGED, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.MISSING, null),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, "포장 찢어짐"),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 3), null, null));
+        for (ArrivalCheck arrival : differentArrivals) {
+            assertError(() -> salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5), arrival),
+                    ErrorCode.SALES_ORDER_ARRIVAL_MISMATCH);
+        }
+        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5),
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, ""));
+
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(2);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isEqualTo(ArrivalDiscrepancyReason.DAMAGED);
+        assertThat(salesOrder.getReceiveMemo()).isNull();
+    }
+
+    @Test
+    @DisplayName("도착 확인 시작을 취소하면 처음 수령자·도착 수량·차이 사유·메모가 지워지고, 다른 내용으로 다시 시작할 수 있다")
+    void cancelReceiving() {
+        SalesOrder salesOrder = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+        salesOrder.startReceiving("BR002", "김지점", NOW,
+                new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.OTHER, "라벨 훼손"));
+
+        salesOrder.cancelReceiving();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+        assertThat(salesOrder.isReceivingStarted()).isFalse();
+        assertThat(salesOrder.getReceivedByName()).isNull();
+        assertThat(salesOrder.getReceivedAt()).isNull();
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isNull();
+        assertThat(salesOrder.getReceiveMemo()).isNull();
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsOnlyNulls();
+
+        salesOrder.startReceiving("BR003", "박지점", NOW.plusMinutes(5), asShipped(salesOrder));
+        salesOrder.receive();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR003");
+        assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(3);
+        assertThat(salesOrder.getReceiveDiscrepancyReason()).isNull();
+    }
+
+    @Test
+    @DisplayName("배송 중이 아닌 요청서는 도착 확인 시작을 취소할 수 없다")
+    void cancelReceiving_notShipped() {
+        SalesOrder salesOrder = received(shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))))));
+
+        assertError(salesOrder::cancelReceiving, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+        assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+    }
+
+    @Test
+    @DisplayName("시작 기록이 지워졌거나 다른 내용으로 다시 시작됐어도, 지점 재고에 반영된 시도의 수령자·검수 내용으로 맞춘 뒤 도착 완료한다")
+    void recordAcceptedArrival() {
+        ArrivalCheck accepted = new ArrivalCheck(Map.of("OIL-FLT-001", 2), ArrivalDiscrepancyReason.DAMAGED, "포장 찢어짐");
+
+        SalesOrder cleared = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+        cleared.startReceiving("BR002", "김지점", NOW, accepted);
+        cleared.cancelReceiving();
+        SalesOrder restarted = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 3)))));
+        restarted.startReceiving("BR003", "박지점", NOW.plusMinutes(5), asShipped(restarted));
+
+        for (SalesOrder salesOrder : List.of(cleared, restarted)) {
+            salesOrder.recordAcceptedArrival("BR002", "김지점", NOW, accepted);
+            salesOrder.receive();
+
+            assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.RECEIVED);
+            assertThat(salesOrder.getReceivedBy()).isEqualTo("BR002");
+            assertThat(salesOrder.getReceivedByName()).isEqualTo("김지점");
+            assertThat(salesOrder.getReceivedAt()).isEqualTo(NOW);
+            assertThat(salesOrder.getLines()).extracting(SalesOrderLine::getReceivedQuantity).containsExactly(2);
+            assertThat(salesOrder.getReceiveDiscrepancyReason()).isEqualTo(ArrivalDiscrepancyReason.DAMAGED);
+            assertThat(salesOrder.getReceiveMemo()).isEqualTo("포장 찢어짐");
+        }
+    }
+
     private SalesOrder request(List<RequestLine> lines) {
         return request(TODAY.plusDays(7), lines);
     }
@@ -641,6 +845,17 @@ class SalesOrderTest {
         salesOrder.startShipping("HQ003", "최민수", NOW);
         salesOrder.ship();
         return salesOrder;
+    }
+
+    private SalesOrder received(SalesOrder salesOrder) {
+        salesOrder.startReceiving("BR002", "김지점", NOW, asShipped(salesOrder));
+        salesOrder.receive();
+        return salesOrder;
+    }
+
+    private ArrivalCheck asShipped(SalesOrder salesOrder) {
+        return new ArrivalCheck(salesOrder.getLines().stream()
+                .collect(Collectors.toMap(SalesOrderLine::getSku, SalesOrderLine::getQuantity)), null, null);
     }
 
     private RequestLine line(String sku, String name, String unitPrice, int quantity) {

@@ -104,4 +104,11 @@ public class SalesOrderController implements SalesOrderApi {
             AuthUser user, String soNumber, SalesOrderShipRequest request) {
         return ApiResult.success(salesOrderService.shipSalesOrder(soNumber, request.version(), user));
     }
+
+    // 도착 확인 → 지점 사용자만, 자기 지점의 출고(SHIPPED) 요청서만, 지점 창고 재고 증가
+    @Override
+    public ApiResult<SalesOrderDetailResponse> receiveSalesOrder(
+            AuthUser user, String soNumber, SalesOrderReceiveRequest request) {
+        return ApiResult.success(salesOrderService.receiveSalesOrder(soNumber, request, user));
+    }
 }

@@ -24,7 +24,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-// Inventory 서비스의 창고 조회, 재고 예약·확정 API 호출
+// Inventory 서비스의 창고 조회, 재고 예약·확정, 지점 입고 API 호출
 // local·test 프로필에서는 FixedInventoryClient를 쓴다
 @Component
 @Profile("!local & !test")
@@ -40,6 +40,9 @@ public class HttpInventoryClient implements InventoryClient {
     private static final String RESERVATION_NOT_FOUND = "RESERVATION_NOT_FOUND";
     private static final String INVALID_RESERVATION_STATUS = "INVALID_RESERVATION_STATUS";
     private static final String REFERENCE_NO_CONFLICT = "REFERENCE_NO_CONFLICT";
+    private static final String OUTBOUND_NOT_FOUND = "OUTBOUND_NOT_FOUND";
+    private static final String INVALID_RECEIVING_WAREHOUSE = "INVALID_RECEIVING_WAREHOUSE";
+    private static final String INVALID_RECEIVED_ITEMS = "INVALID_RECEIVED_ITEMS";
 
     // Inventory 예약 상태 (같은 요청 번호로 다시 예약하면 기존 예약을 지금 상태 그대로 돌려준다)
     private static final String RESERVED = "RESERVED";
@@ -136,6 +139,35 @@ public class HttpInventoryClient implements InventoryClient {
         }
     }
 
+    // POST /internal/inventory/outbounds/{referenceNo}/receive (201 처음 반영, 200 같은 내용으로 이미 반영 → 둘 다 성공)
+    // 출고 기록 없음(404)·받는 창고나 품목이 출고와 맞지 않음(400)·같은 번호를 다른 내용으로 이미 반영(409)은 409,
+    // 그 밖의 응답(200·201이 아닌 2xx·3xx 포함)·타임아웃·연결 실패는 503
+    @Override
+    public void receiveAtBranch(String referenceNo, String receivingWarehouseCode, String performedBy,
+                                List<ReceivedItem> items) {
+        try {
+            restClient.post()
+                    .uri("/internal/inventory/outbounds/{referenceNo}/receive", referenceNo)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new BranchInboundRequest(receivingWarehouseCode, performedBy, items))
+                    .retrieve()
+                    .onStatus(status -> !isSuccess(status), (request, errorResponse) -> {
+                        String body = new String(errorResponse.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                        int statusCode = errorResponse.getStatusCode().value();
+                        if ((statusCode == 404 && body.contains(OUTBOUND_NOT_FOUND))
+                                || (statusCode == 400 && (body.contains(INVALID_RECEIVING_WAREHOUSE)
+                                || body.contains(INVALID_RECEIVED_ITEMS)))
+                                || (statusCode == 409 && body.contains(REFERENCE_NO_CONFLICT))) {
+                            throw new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED);
+                        }
+                        throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+                    })
+                    .toBodilessEntity();
+        } catch (RestClientException e) {
+            throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+    }
+
     // 창고 목록 조회 (200만 성공, 그 밖의 응답·타임아웃·연결 실패는 503)
     private List<WarehouseRow> fetchWarehouses() {
         try {
@@ -175,6 +207,10 @@ public class HttpInventoryClient implements InventoryClient {
 
     // Inventory 예약 확정 요청 본문
     record ConfirmRequest(String performedBy) {
+    }
+
+    // Inventory 지점 입고 요청 본문 (출고 번호는 주소로 보낸다)
+    record BranchInboundRequest(String receivingWarehouseCode, String performedBy, List<ReceivedItem> items) {
     }
 
     // Inventory 응답에서 필요한 필드만 읽는다 ({success, data, error})

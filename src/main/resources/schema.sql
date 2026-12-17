@@ -102,6 +102,19 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by VARCHAR(40);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by_name VARCHAR(100);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMP;
 
+-- 지점 도착 확인 정보 (도착 확인 전에는 비어 있음)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by VARCHAR(40);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by_name VARCHAR(100);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_at TIMESTAMP;
+
+-- 지점 도착 검수: 품목별 도착 수량, 차이 사유·메모 (도착 확인을 시작할 때 채운다)
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS received_quantity INTEGER;
+ALTER TABLE sales_order_lines DROP CONSTRAINT IF EXISTS sales_order_lines_received_quantity_check;
+ALTER TABLE sales_order_lines ADD CONSTRAINT sales_order_lines_received_quantity_check
+    CHECK (received_quantity IS NULL OR (received_quantity >= 0 AND received_quantity <= quantity));
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS receive_discrepancy_reason VARCHAR(16);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS receive_memo VARCHAR(500);
+
 -- 목록 조회 인덱스 (지점별·상태별로 요청일 순 조회)
 CREATE INDEX IF NOT EXISTS idx_sales_orders_branch_requested_at ON sales_orders (branch_code, requested_at);
 CREATE INDEX IF NOT EXISTS idx_sales_orders_status_requested_at ON sales_orders (status, requested_at);

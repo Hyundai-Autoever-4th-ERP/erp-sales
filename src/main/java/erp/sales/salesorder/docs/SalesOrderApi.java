@@ -37,7 +37,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 // 지점 발주 요청서 API의 Swagger 문서 + URL 매핑 (컨트롤러는 이 인터페이스를 구현해서 로직만 가짐)
-@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려·출고 API")
+@Tag(name = "지점 발주 요청", description = "지점 발주 요청서(SO) 작성·임시저장·조회·수정·제출·취소·승인·반려·출고·도착 확인 API")
 @RequestMapping("/api/v1/sales-orders")
 public interface SalesOrderApi {
 
@@ -508,8 +508,10 @@ public interface SalesOrderApi {
             - `APPROVED`(승인, 출고 대기)만 출고할 수 있습니다.
             - 승인할 때 잡아 둔 재고 예약을 확정해 본사 창고 재고를 실제로 뺍니다. 지점 창고 재고는 도착 확인 때 늘어납니다.
             - 출고자는 **처음 출고를 누른** 로그인 사용자, 출고 시각은 그 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
-            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 요청서를 바꿨으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 출고를 끝냈으면 `409 SALES_ORDER_INVALID_STATUS`입니다.
-            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 다시 출고하면(다른 직원이어도, 같은 `version`이어도) 처음 출고한 사람으로 재고 확정을 요청하므로, 재고는 한 번만 빠지고 출고자도 Inventory 출고 이력과 같습니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 요청서를 바꿨으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 출고를 끝냈으면 `409`(`SALES_ORDER_INVALID_STATUS` 또는 `CONCURRENT_MODIFICATION`)입니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 다시 출고하면(다른 직원이어도) 처음 출고한 사람으로 재고 확정을 요청하므로, 재고는 한 번만 빠지고 출고자도 Inventory 출고 이력과 같습니다.
+            - 다시 출고할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
+            - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 출고가 끝났으면 `503` 대신 출고된 요청서 상세(`200`)를 돌려줍니다.
             - 재고 예약이 없거나 해제된 요청서는 `409 SALES_ORDER_RESERVATION_INVALID`입니다. (재고 예약 도입 전에 승인된 요청서 포함)
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
@@ -547,6 +549,66 @@ public interface SalesOrderApi {
                             schema = @Schema(implementation = SalesOrderShipRequest.class),
                             examples = @ExampleObject(value = SHIP_REQUEST)))
             @Valid @RequestBody SalesOrderShipRequest request);
+
+    @Operation(summary = "지점 발주 요청서 도착 확인", description = """
+            본사에서 출고한 요청서의 물품이 지점에 도착했음을 확인합니다. 상태가 `RECEIVED`(도착)가 됩니다.
+
+            **허용 역할**: BRANCH_MANAGER, BRANCH_STAFF (자기 지점 요청서만)
+
+            **동작 규칙**
+            - `SHIPPED`(배송 중)만 도착 확인할 수 있습니다.
+            - **`items`(필수)**: 요청서의 모든 품목을 한 줄씩 보내고, 품목마다 실제로 도착한 수량(`receivedQuantity`, 0 이상 출고 수량 이하)을 적습니다. 도착 수량만큼만 지점 창고 재고를 늘립니다.
+            - **`discrepancyReason`**: 출고 수량과 다르게 도착한 품목이 하나라도 있으면 필수입니다(`MISSING` 배송 누락, `DAMAGED` 파손, `OTHER` 기타). 모두 출고 수량대로 도착했으면 보내지 않습니다.
+            - **`memo`**: 500자 이하, 차이 사유가 `OTHER`면 필수입니다.
+            - 품목이 빠지거나 남거나 같은 SKU가 두 줄이거나, 도착 수량이 범위를 벗어나거나, 차이 사유·메모 규칙을 어기면 `400`이고 재고를 건드리지 않습니다.
+            - 도착 확인은 한 번만 합니다. 모자란 수량이 나중에 도착해도 이 요청서로 추가 입고하지 않습니다.
+            - 수령자는 **처음 도착 확인을 누른** 로그인 사용자, 수령 시각은 그 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 요청서가 바뀌었으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 도착 확인을 끝냈으면 `409`(`SALES_ORDER_INVALID_STATUS` 또는 `CONCURRENT_MODIFICATION`)입니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `SHIPPED`로 남습니다. 다시 도착 확인하면(다른 직원이어도) 처음 확인한 사람으로 지점 입고를 요청하므로, 재고는 한 번만 늘고 수령자도 Inventory 입고 이력과 같습니다.
+            - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 도착 확인이 끝났으면 `503` 대신 도착한 요청서 상세(`200`)를 돌려줍니다.
+            - 재고 처리 결과를 받지 못해 `SHIPPED`로 남은 요청서는 상세의 `receivingStarted`가 `true`이고, 처음 입력한 품목별 `receivedQuantity`·`receiveDiscrepancyReason`·`receiveMemo`가 담깁니다. 다른 직원도 이 값을 그대로 보내 다시 도착 확인하면 됩니다. (수령자는 `RECEIVED`가 된 뒤에 보입니다)
+            - 재고 처리 결과를 받지 못해 다시 도착 확인할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
+            - 다시 도착 확인할 때는 처음과 같은 `items`·`discrepancyReason`·`memo`를 보내야 합니다. 다르면 `409 SALES_ORDER_ARRIVAL_MISMATCH`입니다.
+            - 출고 기록과 맞지 않아 지점 재고에 반영할 수 없으면 `409 SALES_ORDER_ARRIVAL_REJECTED`이고 요청서는 `SHIPPED`로 남습니다.
+              - 지점 재고에 반영되지 않았으므로 도착 확인 시작 기록(수령자·도착 수량·차이 사유·메모)을 지웁니다. 상세의 `receivingStarted`가 `false`로 돌아갑니다.
+              - 상세를 새로고침해 받은 `version`으로 도착 수량을 확인해 다시 도착 확인하면 됩니다. 처음 누른 화면의 `version`은 `409 CONCURRENT_MODIFICATION`입니다.
+            - 다른 지점의 요청서는 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "도착 확인 성공 (도착한 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = RECEIVE_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "`version`·`items` 누락, 도착 수량·차이 사유·메모 규칙 위반",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 다른 지점의 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "도착 확인할 수 없는 상태, 화면을 연 뒤 요청서가 바뀜 (`version` 불일치), 처음 도착 확인한 내용과 다름, 출고 기록과 맞지 않음",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "배송 중이 아님", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION),
+                            @ExampleObject(name = "처음 도착 확인한 내용과 다름", value = SALES_ORDER_ARRIVAL_MISMATCH),
+                            @ExampleObject(name = "출고 기록과 맞지 않음", value = SALES_ORDER_ARRIVAL_REJECTED)
+                    }))
+    @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `SHIPPED`로 남음, 다시 도착 확인)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
+    @RequireRoles({Role.BRANCH_MANAGER, Role.BRANCH_STAFF})
+    @PostMapping("/{soNumber}/receive")
+    ApiResult<SalesOrderDetailResponse> receiveSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderReceiveRequest.class),
+                            examples = @ExampleObject(value = RECEIVE_REQUEST)))
+            @Valid @RequestBody SalesOrderReceiveRequest request);
 
     // 요청 예시
     String CREATE_REQUEST = """
@@ -591,6 +653,17 @@ public interface SalesOrderApi {
               "version": 3
             }""";
 
+    String RECEIVE_REQUEST = """
+            {
+              "version": 5,
+              "items": [
+                { "sku": "OIL-FLT-001", "receivedQuantity": 10 },
+                { "sku": "BRK-PAD-FR-001", "receivedQuantity": 1 }
+              ],
+              "discrepancyReason": "DAMAGED",
+              "memo": "박스 모서리 파손"
+            }""";
+
     // 응답 예시
     String CREATE_RESPONSE = """
             {
@@ -622,10 +695,16 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
                 "version": 0,
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
                 ]
               },
               "error": null
@@ -661,10 +740,16 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
                 "version": 0,
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
                 ]
               },
               "error": null
@@ -700,10 +785,16 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
                 "version": 2,
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
                 ]
               },
               "error": null
@@ -739,10 +830,16 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
                 "version": 3,
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
                 ]
               },
               "error": null
@@ -778,10 +875,16 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
                 "version": 1,
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
                 ]
               },
               "error": null
@@ -817,10 +920,61 @@ public interface SalesOrderApi {
                 "shippedBy": "HQ003",
                 "shippedByName": "최민수",
                 "shippedAt": "2026-12-10T09:00:00",
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
                 "version": 4,
                 "lines": [
-                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT" },
-                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL" }
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
+                ]
+              },
+              "error": null
+            }""";
+
+    String RECEIVE_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "RECEIVED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": null,
+                "cancelledByName": null,
+                "cancelledAt": null,
+                "cancelReason": null,
+                "approvedBy": "HQ002",
+                "approvedByName": "박철수",
+                "approvedAt": "2026-12-09T15:00:00",
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
+                "fromWarehouseCode": "WH-HQ-001",
+                "shippedBy": "HQ003",
+                "shippedByName": "최민수",
+                "shippedAt": "2026-12-10T09:00:00",
+                "receivedBy": "BR001",
+                "receivedByName": "이상철",
+                "receivedAt": "2026-12-11T10:00:00",
+                "receivingStarted": true,
+                "receiveDiscrepancyReason": "DAMAGED",
+                "receiveMemo": "박스 모서리 파손",
+                "version": 6,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": 10 },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": 1 }
                 ]
               },
               "error": null
@@ -1026,6 +1180,26 @@ public interface SalesOrderApi {
               "error": {
                 "code": "SALES_ORDER_STILL_APPROVING",
                 "message": "재고가 부족하거나 창고를 쓸 수 없어 승인하지 못했습니다. 같은 요청서의 다른 승인 요청이 아직 처리 중이거나 결과를 알 수 없어 승인 처리 중으로 남겨 두었습니다. 잠시 후 상태를 확인하고, 승인 처리 중이면 재고가 채워진 뒤 다시 승인해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_ARRIVAL_MISMATCH = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_ARRIVAL_MISMATCH",
+                "message": "처음 도착 확인한 수량·차이 사유·메모와 다릅니다. 처음과 같은 내용으로 다시 확인하거나 처음 확인한 직원에게 문의해 주세요."
+              }
+            }""";
+
+    String SALES_ORDER_ARRIVAL_REJECTED = """
+            {
+              "success": false,
+              "data": null,
+              "error": {
+                "code": "SALES_ORDER_ARRIVAL_REJECTED",
+                "message": "출고 기록과 맞지 않아 지점 재고에 반영하지 못했습니다. 도착 수량을 확인해 다시 도착 확인하거나 관리자에게 문의해 주세요."
               }
             }""";
 }
