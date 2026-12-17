@@ -567,9 +567,11 @@ public interface SalesOrderApi {
             - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `SHIPPED`로 남습니다. 다시 도착 확인하면(다른 직원이어도) 처음 확인한 사람으로 지점 입고를 요청하므로, 재고는 한 번만 늘고 수령자도 Inventory 입고 이력과 같습니다.
             - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 도착 확인이 끝났으면 `503` 대신 도착한 요청서 상세(`200`)를 돌려줍니다.
             - 재고 처리 결과를 받지 못해 `SHIPPED`로 남은 요청서는 상세의 `receivingStarted`가 `true`이고, 처음 입력한 품목별 `receivedQuantity`·`receiveDiscrepancyReason`·`receiveMemo`가 담깁니다. 다른 직원도 이 값을 그대로 보내 다시 도착 확인하면 됩니다. (수령자는 `RECEIVED`가 된 뒤에 보입니다)
-            - 다시 도착 확인할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
+            - 재고 처리 결과를 받지 못해 다시 도착 확인할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
             - 다시 도착 확인할 때는 처음과 같은 `items`·`discrepancyReason`·`memo`를 보내야 합니다. 다르면 `409 SALES_ORDER_ARRIVAL_MISMATCH`입니다.
-            - 출고 기록과 맞지 않아 지점 재고에 반영할 수 없으면 `409 SALES_ORDER_ARRIVAL_REJECTED`입니다.
+            - 출고 기록과 맞지 않아 지점 재고에 반영할 수 없으면 `409 SALES_ORDER_ARRIVAL_REJECTED`이고 요청서는 `SHIPPED`로 남습니다.
+              - 지점 재고에 반영되지 않았으므로 도착 확인 시작 기록(수령자·도착 수량·차이 사유·메모)을 지웁니다. 상세의 `receivingStarted`가 `false`로 돌아갑니다.
+              - 상세를 새로고침해 받은 `version`으로 도착 수량을 확인해 다시 도착 확인하면 됩니다. 처음 누른 화면의 `version`은 `409 CONCURRENT_MODIFICATION`입니다.
             - 다른 지점의 요청서는 `404`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "도착 확인 성공 (도착한 요청서 상세 반환)", useReturnTypeSchema = true,
@@ -1187,7 +1189,7 @@ public interface SalesOrderApi {
               "data": null,
               "error": {
                 "code": "SALES_ORDER_ARRIVAL_MISMATCH",
-                "message": "처음 도착 확인한 수량·차이 사유와 다릅니다. 처음과 같은 내용으로 다시 확인하거나 처음 확인한 직원에게 문의해 주세요."
+                "message": "처음 도착 확인한 수량·차이 사유·메모와 다릅니다. 처음과 같은 내용으로 다시 확인하거나 처음 확인한 직원에게 문의해 주세요."
               }
             }""";
 
@@ -1197,7 +1199,7 @@ public interface SalesOrderApi {
               "data": null,
               "error": {
                 "code": "SALES_ORDER_ARRIVAL_REJECTED",
-                "message": "출고 기록과 맞지 않아 지점 재고에 반영하지 못했습니다. 관리자에게 문의해 주세요."
+                "message": "출고 기록과 맞지 않아 지점 재고에 반영하지 못했습니다. 도착 수량을 확인해 다시 도착 확인하거나 관리자에게 문의해 주세요."
               }
             }""";
 }

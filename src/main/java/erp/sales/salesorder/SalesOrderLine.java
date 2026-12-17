@@ -93,6 +93,11 @@ public class SalesOrderLine {
         this.receivedQuantity = receivedQuantity;
     }
 
+    // 지점 입고가 거절돼 도착 확인 시작을 취소할 때 SalesOrder에서만 호출한다
+    void clearReceived() {
+        this.receivedQuantity = null;
+    }
+
     // 수량은 1 이상, 단가는 0 이상 (DB CHECK 제약과 같은 규칙)
     static void validate(RequestLine requestLine) {
         if (requestLine.quantity() < 1

@@ -344,12 +344,29 @@ public class SalesOrder {
             }
             return;
         }
-        this.receivedBy = receivedBy;
-        this.receivedByName = receivedByName;
-        this.receivedAt = receivedAt;
-        this.receiveDiscrepancyReason = arrival.discrepancyReason();
-        this.receiveMemo = memo;
-        lines.forEach(line -> line.recordReceived(arrival.receivedQuantities().get(line.getSku())));
+        recordArrival(receivedBy, receivedByName, receivedAt, arrival);
+    }
+
+    // 도착 확인 시작 취소: 지점 입고가 거절되면(이 내용으로는 지점 재고에 반영되지 않음) 시작 기록을 지운다
+    // 처음 수령자·도착 수량·차이 사유·메모가 비워지므로 도착 수량을 다시 입력해 도착 확인할 수 있다
+    public void cancelReceiving() {
+        requireStatus(SalesOrderStatus.SHIPPED);
+        this.receivedBy = null;
+        this.receivedByName = null;
+        this.receivedAt = null;
+        this.receiveDiscrepancyReason = null;
+        this.receiveMemo = null;
+        lines.forEach(SalesOrderLine::clearReceived);
+    }
+
+    // 지점 재고에 반영된 시도의 수령자·수령 시각·검수 내용으로 시작 기록을 맞춘다
+    // 보통은 시작 기록과 같고, 그 시도의 응답을 기다리는 사이 다른 시도의 거절로 시작 기록이 지워졌거나
+    // 다른 내용으로 다시 시작됐으면 지점 재고에 반영된 이 값으로 다시 남긴다
+    public void recordAcceptedArrival(String receivedBy, String receivedByName, LocalDateTime receivedAt,
+                                      ArrivalCheck arrival) {
+        requireStatus(SalesOrderStatus.SHIPPED);
+        validateArrival(arrival);
+        recordArrival(receivedBy, receivedByName, receivedAt, arrival);
     }
 
     // 이미 도착 확인을 시작했는지 (처음 수령자가 남아 있는지)
@@ -401,6 +418,17 @@ public class SalesOrder {
     private boolean hasSingleUnit() {
         return lines.stream().allMatch(line -> line.getUnitSnapshot() != null)
                 && lines.stream().map(SalesOrderLine::getUnitSnapshot).distinct().count() == 1;
+    }
+
+    // 수령자·수령 시각·검수 내용을 남긴다 (검사는 부르는 쪽에서 먼저 한다)
+    private void recordArrival(String receivedBy, String receivedByName, LocalDateTime receivedAt,
+                               ArrivalCheck arrival) {
+        this.receivedBy = receivedBy;
+        this.receivedByName = receivedByName;
+        this.receivedAt = receivedAt;
+        this.receiveDiscrepancyReason = arrival.discrepancyReason();
+        this.receiveMemo = normalizeMemo(arrival.memo());
+        lines.forEach(line -> line.recordReceived(arrival.receivedQuantities().get(line.getSku())));
     }
 
     // 도착 검수 내용 검사 (화면 SO-06, 하나라도 어기면 400)
