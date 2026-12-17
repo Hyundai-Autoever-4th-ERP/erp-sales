@@ -468,40 +468,35 @@ class SalesOrderReceiveIntegrationTest {
     }
 
     @Test
-    @DisplayName("지점 입고 거절로 시작 기록이 지워지는 사이 다른 직원의 같은 내용 요청이 지점 재고에 반영되면, 그 요청의 수령자·검수 내용으로 도착한다")
+    @DisplayName("지점 입고 응답을 기다리는 사이 다른 시도가 거절돼 시작 기록이 지워져도, 지점 재고에 반영된 요청은 그 요청의 수령자·검수 내용으로 도착한다")
     void receive_acceptedWhileOtherAttemptRejected() throws Exception {
-        CountDownLatch firstCalled = new CountDownLatch(1);
-        CountDownLatch secondCalled = new CountDownLatch(1);
-        CountDownLatch firstDone = new CountDownLatch(1);
         AtomicInteger calls = new AtomicInteger();
+        AtomicInteger rejectedStatus = new AtomicInteger();
         willAnswer(invocation -> {
-            if (calls.incrementAndGet() == 1) {
-                firstCalled.countDown();
-                secondCalled.await(10, TimeUnit.SECONDS);
-                throw new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED);
+            int call = calls.incrementAndGet();
+            if (call == 1) {
+                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
             }
-            secondCalled.countDown();
-            firstDone.await(10, TimeUnit.SECONDS);
-            return null;
+            if (call == 2) {
+                rejectedStatus.set(receive("SO-ARV-0001", 1).andReturn().getResponse().getStatus());
+                return null;
+            }
+            throw new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED);
         }).given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        receive("SO-ARV-0001", 0)
+                .andExpect(status().isServiceUnavailable());
 
-        CompletableFuture<MockHttpServletResponse> first =
-                CompletableFuture.supplyAsync(() -> receiveResponse(TestTokens.bearer("BRANCH_STAFF")));
-        assertThat(firstCalled.await(10, TimeUnit.SECONDS)).isTrue();
-        CompletableFuture<MockHttpServletResponse> second =
-                CompletableFuture.supplyAsync(() -> receiveResponse(otherStaff()));
+        mockMvc.perform(post(URL + "/SO-ARV-0001/receive")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(AS_SHIPPED))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("RECEIVED"))
+                .andExpect(jsonPath("$.data.receivedBy").value("BR001"))
+                .andExpect(jsonPath("$.data.receivedByName").value("이상철"));
 
-        MockHttpServletResponse firstResponse = first.get(10, TimeUnit.SECONDS);
-        assertThat(firstResponse.getStatus()).isEqualTo(409);
-        assertThat(savedRow("SO-ARV-0001").get("received_by")).isNull();
-        firstDone.countDown();
-
-        MockHttpServletResponse secondResponse = second.get(10, TimeUnit.SECONDS);
-        String body = secondResponse.getContentAsString(StandardCharsets.UTF_8);
-        assertThat(secondResponse.getStatus()).isEqualTo(200);
-        assertThat((String) JsonPath.read(body, "$.data.status")).isEqualTo("RECEIVED");
-        assertThat((String) JsonPath.read(body, "$.data.receivedBy")).isEqualTo("BR001");
-        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
+        assertThat(rejectedStatus.get()).isEqualTo(409);
+        verify(inventoryClient, times(3)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
         assertThat(savedRow("SO-ARV-0001"))
                 .containsEntry("status", "RECEIVED")
                 .containsEntry("received_by", "BR001");
