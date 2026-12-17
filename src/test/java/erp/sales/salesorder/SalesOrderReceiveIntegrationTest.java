@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -112,7 +113,7 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(jsonPath("$.data.receivedByName").value("이상철"))
                 .andExpect(jsonPath("$.data.receivedAt").value(NOW.toString()));
 
-        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
+        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철", ITEMS);
         assertThat(savedRow("SO-ARV-0001"))
                 .containsEntry("status", "RECEIVED")
                 .containsEntry("received_by", "BR001");
@@ -131,7 +132,7 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(jsonPath("$.data.lines[0].receivedQuantity").value(2))
                 .andExpect(jsonPath("$.data.lines[1].receivedQuantity").value(0));
 
-        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001",
+        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철",
                 List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0)));
         assertThat(savedReceivedQuantities("SO-ARV-0001")).containsExactly(2, 0);
         assertThat(jdbcTemplate.queryForMap(
@@ -203,20 +204,20 @@ class SalesOrderReceiveIntegrationTest {
     void receive_retryWithDifferentArrival() throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
                 .willDoNothing()
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
 
         receive("SO-ARV-0001", WITH_DISCREPANCY)
                 .andExpect(status().isServiceUnavailable());
         receive("SO-ARV-0001", AS_SHIPPED)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_ARRIVAL_MISMATCH"));
-        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
 
         receive("SO-ARV-0001", WITH_DISCREPANCY)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("RECEIVED"))
                 .andExpect(jsonPath("$.data.lines[0].receivedQuantity").value(2));
-        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001",
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철",
                 List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0)));
     }
 
@@ -232,7 +233,7 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
 
-        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
     }
 
     @ParameterizedTest
@@ -311,7 +312,7 @@ class SalesOrderReceiveIntegrationTest {
     @DisplayName("지점 입고 결과를 받지 못하면 503이고 SHIPPED로 남으며, 상세에는 처음 검수 내용이 보이지만 수령자는 아직 보이지 않는다")
     void receive_inventoryFailed() throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
 
         receive("SO-ARV-0001", 0)
                 .andExpect(status().isServiceUnavailable())
@@ -333,7 +334,7 @@ class SalesOrderReceiveIntegrationTest {
     void receive_retryByOtherStaffWithInProgressArrival() throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
                 .willDoNothing()
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
         receive("SO-ARV-0001", WITH_DISCREPANCY)
                 .andExpect(status().isServiceUnavailable());
 
@@ -367,8 +368,8 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(jsonPath("$.data.receivedBy").value("BR001"));
 
         List<ReceivedItem> firstArrival = List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0));
-        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", firstArrival);
-        verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), anyString(),
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철", firstArrival);
+        verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), anyString(), any(),
                 argThat(items -> !items.equals(firstArrival)));
         assertThat(savedReceivedQuantities("SO-ARV-0001")).containsExactly(2, 0);
     }
@@ -378,7 +379,7 @@ class SalesOrderReceiveIntegrationTest {
     void receive_retryByOtherStaff_keepsFirstReceiver() throws Exception {
         willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
                 .willDoNothing()
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
 
         receive("SO-ARV-0001", 0)
                 .andExpect(status().isServiceUnavailable());
@@ -393,15 +394,16 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(jsonPath("$.data.receivedByName").value("이상철"))
                 .andExpect(jsonPath("$.data.receivedAt").value(NOW.toString()));
 
-        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
-        verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), eq("BR003"), anyList());
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철", ITEMS);
+        verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), eq("BR003"), any(), anyList());
+        verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(), anyString(), eq("박지점"), anyList());
     }
 
     @Test
     @DisplayName("지점 입고가 거절되면 409이고 SHIPPED로 남으며, 도착 확인 시작 기록이 지워져 상세에 검수 내용이 보이지 않는다")
     void receive_rejected() throws Exception {
         willThrow(new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED))
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
 
         receive("SO-ARV-0001", WITH_DISCREPANCY)
                 .andExpect(status().isConflict())
@@ -427,7 +429,7 @@ class SalesOrderReceiveIntegrationTest {
     void receive_retryAfterRejectedWithDifferentArrival() throws Exception {
         willThrow(new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED))
                 .willDoNothing()
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
         receive("SO-ARV-0001", 0)
                 .andExpect(status().isConflict());
 
@@ -443,9 +445,9 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(jsonPath("$.data.lines[1].receivedQuantity").value(0));
 
         List<ReceivedItem> newArrival = List.of(new ReceivedItem("OIL-FLT-001", 2), new ReceivedItem("AIR-FLT-002", 0));
-        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
-        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR003", newArrival);
-        verify(inventoryClient, times(2)).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철", ITEMS);
+        verify(inventoryClient).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR003", "박지점", newArrival);
+        verify(inventoryClient, times(2)).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
         assertThat(savedReceivedQuantities("SO-ARV-0001")).containsExactly(2, 0);
     }
 
@@ -454,7 +456,7 @@ class SalesOrderReceiveIntegrationTest {
     @DisplayName("지점 입고가 거절된 뒤에는 새로고침한 화면의 버전으로만 다시 확인할 수 있고, 처음 누른 화면의 버전이나 그 밖의 값은 Inventory를 부르지 않고 409 동시 수정을 반환한다")
     void receive_retryAfterRejectedWithStaleVersion(long retryVersion) throws Exception {
         willThrow(new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED))
-                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+                .given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
         receive("SO-ARV-0001", 0)
                 .andExpect(status().isConflict());
 
@@ -462,7 +464,7 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("CONCURRENT_MODIFICATION"));
 
-        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        verify(inventoryClient, times(1)).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
         assertThat(savedRow("SO-ARV-0001")).containsEntry("status", "SHIPPED");
         assertThat(savedVersion("SO-ARV-0001")).isEqualTo(2L);
     }
@@ -482,7 +484,7 @@ class SalesOrderReceiveIntegrationTest {
                 return null;
             }
             throw new BusinessException(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED);
-        }).given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        }).given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
         receive("SO-ARV-0001", 0)
                 .andExpect(status().isServiceUnavailable());
 
@@ -496,7 +498,7 @@ class SalesOrderReceiveIntegrationTest {
                 .andExpect(jsonPath("$.data.receivedByName").value("이상철"));
 
         assertThat(rejectedStatus.get()).isEqualTo(409);
-        verify(inventoryClient, times(3)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
+        verify(inventoryClient, times(3)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철", ITEMS);
         assertThat(savedRow("SO-ARV-0001"))
                 .containsEntry("status", "RECEIVED")
                 .containsEntry("received_by", "BR001");
@@ -515,7 +517,7 @@ class SalesOrderReceiveIntegrationTest {
         assertThat(row).containsEntry("status", "RECEIVED");
         String receivedBy = (String) row.get("received_by");
         verify(inventoryClient, never()).receiveAtBranch(anyString(), anyString(),
-                argThat(performedBy -> !performedBy.equals(receivedBy)), anyList());
+                argThat(performedBy -> !performedBy.equals(receivedBy)), any(), anyList());
     }
 
     @Test
@@ -531,7 +533,7 @@ class SalesOrderReceiveIntegrationTest {
                 throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
             }
             return null;
-        }).given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), anyList());
+        }).given(inventoryClient).receiveAtBranch(anyString(), anyString(), anyString(), any(), anyList());
 
         CompletableFuture<MockHttpServletResponse> first =
                 CompletableFuture.supplyAsync(() -> receiveResponse(TestTokens.bearer("BRANCH_STAFF")));
@@ -550,7 +552,7 @@ class SalesOrderReceiveIntegrationTest {
         assertThat(firstResponse.getStatus()).isEqualTo(200);
         assertThat((String) JsonPath.read(body, "$.data.status")).isEqualTo("RECEIVED");
         assertThat((String) JsonPath.read(body, "$.data.receivedBy")).isEqualTo("BR001");
-        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", ITEMS);
+        verify(inventoryClient, times(2)).receiveAtBranch("SO-ARV-0001", "WH-BR-001", "BR001", "이상철", ITEMS);
         assertThat(savedRow("SO-ARV-0001")).containsEntry("status", "RECEIVED");
     }
 
