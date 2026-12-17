@@ -211,14 +211,14 @@ class HttpInventoryClientTest {
     }
 
     @Test
-    @DisplayName("예약 확정 200이면 성공으로 보고 예약 ID 경로로 출고자 사번을 보낸다")
+    @DisplayName("예약 확정 200이면 성공으로 보고 예약 ID 경로로 출고자 사번·이름을 보낸다")
     void confirmReservation() {
         confirmBody.set(reservationResponse(7L));
 
-        inventoryClient.confirmReservation(7L, "HQ002");
+        inventoryClient.confirmReservation(7L, "HQ002", "박철수");
 
         assertThat(receivedConfirmPath.get()).isEqualTo("/internal/inventory/reservations/7/confirm");
-        assertThat(receivedConfirm.get()).isEqualTo("{\"performedBy\":\"HQ002\"}");
+        assertThat(receivedConfirm.get()).isEqualTo("{\"performedBy\":\"HQ002\",\"performedByName\":\"박철수\"}");
     }
 
     @Test
@@ -230,7 +230,7 @@ class HttpInventoryClientTest {
             confirmStatus.set(statuses.get(i));
             confirmBody.set(errorResponse(codes.get(i)));
 
-            assertThatThrownBy(() -> inventoryClient.confirmReservation(7L, "HQ002"))
+            assertThatThrownBy(() -> inventoryClient.confirmReservation(7L, "HQ002", "박철수"))
                     .isInstanceOf(BusinessException.class)
                     .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
         }
@@ -245,26 +245,27 @@ class HttpInventoryClientTest {
             confirmStatus.set(statuses.get(i));
             confirmBody.set(bodies.get(i));
 
-            assertThatThrownBy(() -> inventoryClient.confirmReservation(7L, "HQ002"))
+            assertThatThrownBy(() -> inventoryClient.confirmReservation(7L, "HQ002", "박철수"))
                     .isInstanceOf(BusinessException.class)
                     .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
         }
     }
 
     @Test
-    @DisplayName("지점 입고 201·200이면 성공으로 보고, 요청 번호 경로로 받는 지점 창고·수령자·받은 수량을 보낸다")
+    @DisplayName("지점 입고 201·200이면 성공으로 보고, 요청 번호 경로로 받는 지점 창고·수령자 사번과 이름·받은 수량을 보낸다")
     void receiveAtBranch() {
         for (int status : List.of(201, 200)) {
             arrivalStatus.set(status);
             arrivalBody.set("{\"success\": true, \"data\": {}, \"error\": null}");
 
-            inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+            inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001", "이상철",
                     List.of(new ReceivedItem("OIL-FLT-001", 3), new ReceivedItem("AIR-FLT-002", 1)));
 
             assertThat(receivedArrivalPath.get()).isEqualTo("/internal/inventory/outbounds/SO-2026-0001/receive");
             assertThat(receivedArrival.get())
                     .contains("\"receivingWarehouseCode\":\"WH-BR-001\"")
                     .contains("\"performedBy\":\"BR001\"")
+                    .contains("\"performedByName\":\"이상철\"")
                     .contains("{\"sku\":\"OIL-FLT-001\",\"receivedQuantity\":3}")
                     .contains("{\"sku\":\"AIR-FLT-002\",\"receivedQuantity\":1}");
         }
@@ -280,7 +281,7 @@ class HttpInventoryClientTest {
             arrivalStatus.set(statuses.get(i));
             arrivalBody.set(errorResponse(codes.get(i)));
 
-            assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+            assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001", "이상철",
                     List.of(new ReceivedItem("OIL-FLT-001", 3))))
                     .isInstanceOf(BusinessException.class)
                     .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_ARRIVAL_REJECTED);
@@ -295,14 +296,14 @@ class HttpInventoryClientTest {
             arrivalStatus.set(status);
             arrivalBody.set("");
 
-            assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+            assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001", "이상철",
                     List.of(new ReceivedItem("OIL-FLT-001", 3))))
                     .isInstanceOf(BusinessException.class)
                     .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
         }
 
         server.stop(0);
-        assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001",
+        assertThatThrownBy(() -> inventoryClient.receiveAtBranch("SO-2026-0001", "WH-BR-001", "BR001", "이상철",
                 List.of(new ReceivedItem("OIL-FLT-001", 3))))
                 .isInstanceOf(BusinessException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);

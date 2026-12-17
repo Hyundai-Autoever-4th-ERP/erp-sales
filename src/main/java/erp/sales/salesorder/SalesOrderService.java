@@ -319,13 +319,14 @@ public class SalesOrderService {
 
             salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
             salesOrderRepository.flush();
-            return new ShippingAttempt(salesOrder.getReservationId(), salesOrder.getShippedBy());
+            return new ShippingAttempt(salesOrder.getReservationId(), salesOrder.getShippedBy(),
+                    salesOrder.getShippedByName());
         });
 
         // 2. 재고 확정 (이미 확정된 예약이면 Inventory는 다시 빼지 않고 성공을 돌려준다)
         //    실패하면 APPROVED로 남고, 다시 출고하면 처음 출고자로 확정을 요청한다
         try {
-            inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy());
+            inventoryClient.confirmReservation(attempt.reservationId(), attempt.shippedBy(), attempt.shippedByName());
         } catch (RuntimeException e) {
             // Inventory가 거절했으면(예약이 없거나 확정할 수 없음) 결과가 분명하므로 그대로 돌려준다
             if (e instanceof BusinessException rejected
@@ -393,7 +394,8 @@ public class SalesOrderService {
         // 2. 지점 입고 (요청 번호가 출고 번호이고, 같은 내용으로 다시 요청하면 Inventory는 다시 늘리지 않는다)
         //    결과를 모르면(503) SHIPPED로 남고 다시 확인하면 처음 수령자로 지점 입고를 요청한다, 거절되면 시작 기록을 지운다
         try {
-            inventoryClient.receiveAtBranch(soNumber, attempt.branchCode(), attempt.receivedBy(), attempt.items());
+            inventoryClient.receiveAtBranch(soNumber, attempt.branchCode(), attempt.receivedBy(), attempt.receivedByName(),
+                    attempt.items());
         } catch (RuntimeException e) {
             // Inventory가 거절했으면(출고 기록과 맞지 않음) 결과가 분명하므로 그대로 돌려준다
             if (e instanceof BusinessException rejected
@@ -718,7 +720,7 @@ public class SalesOrderService {
     }
 
     // 출고 한 번의 시도: 확정할 예약 ID, 처음 출고자 사번
-    private record ShippingAttempt(Long reservationId, String shippedBy) {
+    private record ShippingAttempt(Long reservationId, String shippedBy, String shippedByName) {
     }
 
     // 도착 확인 한 번의 시도: 받는 지점 창고, 처음 수령자 사번·이름·수령 시각, 받은 품목
