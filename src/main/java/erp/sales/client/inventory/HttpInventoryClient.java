@@ -139,6 +139,31 @@ public class HttpInventoryClient implements InventoryClient {
         }
     }
 
+    // POST /internal/inventory/reservations/{reservationId}/cancel (200 해제 성공 또는 이미 해제된 예약 → 성공)
+    // 예약 없음(404)은 409(예약 없음), 이미 확정된 예약(409, 출고에 쓰임)은 409(상태), 그 밖의 응답·타임아웃·연결 실패는 503
+    @Override
+    public void cancelReservation(Long reservationId) {
+        try {
+            restClient.post()
+                    .uri("/internal/inventory/reservations/{reservationId}/cancel", reservationId)
+                    .retrieve()
+                    .onStatus(status -> status.value() != 200, (request, errorResponse) -> {
+                        String body = new String(errorResponse.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                        int statusCode = errorResponse.getStatusCode().value();
+                        if (statusCode == 404 && body.contains(RESERVATION_NOT_FOUND)) {
+                            throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+                        }
+                        if (statusCode == 409 && body.contains(INVALID_RESERVATION_STATUS)) {
+                            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+                        }
+                        throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+                    })
+                    .toBodilessEntity();
+        } catch (RestClientException e) {
+            throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+    }
+
     // POST /internal/inventory/outbounds/{referenceNo}/receive (201 처음 반영, 200 같은 내용으로 이미 반영 → 둘 다 성공)
     // 출고 기록 없음(404)·받는 창고나 품목이 출고와 맞지 않음(400)·같은 번호를 다른 내용으로 이미 반영(409)은 409,
     // 그 밖의 응답(200·201이 아닌 2xx·3xx 포함)·타임아웃·연결 실패는 503

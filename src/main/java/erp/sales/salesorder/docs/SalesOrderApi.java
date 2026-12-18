@@ -197,7 +197,9 @@ public interface SalesOrderApi {
             - 지점 사용자는 **자기 지점** 요청서만 볼 수 있습니다. 다른 지점 요청서는 존재 여부를 알 수 없도록 `404`입니다.
             - 품목의 부품명·단위·단가는 **작성 시점** 값입니다. 이후 부품 정보가 바뀌어도 그대로입니다.
             - 작성 중(`DRAFT`) 요청서는 같은 지점 사용자만 볼 수 있습니다. 본사·관리자가 조회하면 `404`입니다.
-            - 취소 정보(`cancelledBy`, `cancelledByName`, `cancelledAt`, `cancelReason`)는 취소 전에는 `null`입니다.
+            - 취소 정보(`cancelledBy`, `cancelledByName`, `cancelledAt`, `cancelReason`, `cancelledBySide`)는 취소 전에는 `null`입니다. 본사 취소가 재고 해제 결과를 기다리는 동안(`APPROVED`)에도 `null`입니다.
+            - `cancelledBySide`는 취소한 쪽입니다. `BRANCH`(지점 취소), `HQ`(본사 취소)
+            - `hqCancelStarted`는 본사 취소를 시작했는지입니다. `true`이고 `APPROVED`면 재고 해제 결과를 기다리는 중이라 출고할 수 없고, 다시 본사 취소하면 됩니다.
             - `version`은 초안 수정·제출·취소를 요청할 때 그대로 보냅니다. 그 사이 다른 직원이 먼저 바꿨으면 409입니다.
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
@@ -409,7 +411,7 @@ public interface SalesOrderApi {
     @Operation(summary = "지점 발주 요청서 승인", description = """
             승인 대기 요청서를 본사가 승인하고, 본사 창고 재고를 예약합니다. 상태가 `APPROVED`(승인, 출고 대기)가 됩니다.
 
-            **허용 역할**: HQ_MANAGER
+            **허용 역할**: ADMIN, HQ_MANAGER
 
             **동작 규칙**
             - `REQUESTED`(승인 대기)와 `APPROVING`(승인 처리 중)만 승인할 수 있습니다.
@@ -447,7 +449,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
-    @RequireRoles({Role.HQ_MANAGER})
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER})
     @PostMapping("/{soNumber}/approve")
     ApiResult<SalesOrderDetailResponse> approveSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
@@ -457,7 +459,7 @@ public interface SalesOrderApi {
     @Operation(summary = "지점 발주 요청서 반려", description = """
             승인 대기 요청서를 본사가 반려합니다. 상태가 `REJECTED`(반려)가 됩니다.
 
-            **허용 역할**: HQ_MANAGER
+            **허용 역할**: ADMIN, HQ_MANAGER
 
             **동작 규칙**
             - `REQUESTED`(승인 대기)만 반려할 수 있습니다.
@@ -487,7 +489,7 @@ public interface SalesOrderApi {
                             @ExampleObject(name = "반려할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
                             @ExampleObject(name = "승인 처리 중", value = SALES_ORDER_APPROVING)
                     }))
-    @RequireRoles({Role.HQ_MANAGER})
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER})
     @PostMapping("/{soNumber}/reject")
     ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
@@ -499,26 +501,82 @@ public interface SalesOrderApi {
                             examples = @ExampleObject(value = REJECT_REQUEST)))
             @Valid @RequestBody SalesOrderRejectRequest request);
 
+    @Operation(summary = "지점 발주 요청서 본사 취소", description = """
+            승인된 요청서를 출고 전에 본사가 취소하고, 승인할 때 잡아 둔 본사 창고 재고 예약을 해제합니다. 상태가 `CANCELLED`(취소)가 됩니다.
+
+            **허용 역할**: ADMIN, HQ_MANAGER
+
+            **동작 규칙**
+            - `APPROVED`(승인, 출고 대기)만 취소할 수 있습니다. 승인 대기(`REQUESTED`)는 반려를 사용합니다.
+            - 출고를 시작한(재고 확정 결과를 기다리는) 요청서는 재고가 이미 빠졌을 수 있어 `409 SALES_ORDER_INVALID_STATUS`입니다.
+            - 취소 사유는 필수입니다. (공백 불가, 200자 이하)
+            - 취소자는 **처음 취소를 누른** 로그인 사용자, 취소 시각은 그 요청 시각(한국 시간)으로 기록되고, 상세 응답에 `cancelledBySide: "HQ"`와 함께 담깁니다.
+            - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 요청서를 바꿨으면 `409 CONCURRENT_MODIFICATION`입니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 상세의 `hqCancelStarted`가 `true`가 되고 출고가 막히며(`409 SALES_ORDER_INVALID_STATUS`), 다시 취소하면(다른 직원이어도) 처음 취소자·사유로 끝납니다. 재고 예약은 한 번만 풀립니다.
+            - 다시 취소할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
+            - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 취소가 끝났으면 `503` 대신 취소된 요청서 상세(`200`)를 돌려줍니다.
+            - 재고 예약이 이미 출고에 쓰였으면 `409 SALES_ORDER_INVALID_STATUS`입니다. 이때는 취소 시작 기록을 지워 요청서를 취소 전 상태로 되돌립니다. (다시 출고하면 출고가 끝납니다)
+            - 재고 예약 도입 전에 승인돼 예약이 없는 요청서나, Inventory에서 예약을 찾을 수 없는 요청서는 풀어야 할 재고가 없으므로 해제 없이 바로 취소합니다.
+            - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
+            """)
+    @ApiResponse(responseCode = "200", description = "취소 성공 (취소된 요청서 상세 반환)", useReturnTypeSchema = true,
+            content = @Content(mediaType = "application/json",
+                    examples = @ExampleObject(value = HQ_CANCEL_RESPONSE)))
+    @ApiResponse(responseCode = "400", description = "취소 사유가 없거나 비어 있음, 200자 초과, `version` 누락",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVALID_REQUEST)))
+    @ApiResponse(responseCode = "404", description = "요청서가 없거나 작성 중(`DRAFT`) 요청서",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
+    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (출고 대기가 아님, 출고를 시작함, 예약이 이미 출고에 쓰임), 화면을 연 뒤 다른 직원이 먼저 처리함 (`version` 불일치)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = {
+                            @ExampleObject(name = "취소할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
+                    }))
+    @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `APPROVED`로 남음, 다시 취소)",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = ApiResult.class),
+                    examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER})
+    @PostMapping("/{soNumber}/hq-cancel")
+    ApiResult<SalesOrderDetailResponse> hqCancelSalesOrder(
+            @Parameter(hidden = true) @CurrentUser AuthUser user,
+            @Parameter(description = "요청 번호", example = "SO-2026-0001")
+            @PathVariable("soNumber") String soNumber,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = SalesOrderCancelRequest.class),
+                            examples = @ExampleObject(value = HQ_CANCEL_REQUEST)))
+            @Valid @RequestBody SalesOrderCancelRequest request);
+
     @Operation(summary = "지점 발주 요청서 출고", description = """
             승인된 요청서를 본사 창고에서 출고합니다. 상태가 `SHIPPED`(배송 중)가 됩니다.
 
-            **허용 역할**: HQ_STAFF
+            **허용 역할**: ADMIN, HQ_MANAGER, HQ_STAFF
 
             **동작 규칙**
             - `APPROVED`(승인, 출고 대기)만 출고할 수 있습니다.
             - 승인할 때 잡아 둔 재고 예약을 확정해 본사 창고 재고를 실제로 뺍니다. 지점 창고 재고는 도착 확인 때 늘어납니다.
             - 출고자는 **처음 출고를 누른** 로그인 사용자, 출고 시각은 그 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
+            - **`shippedDate`(필수)**: 실제 출고한 날(`yyyy-MM-dd`). 승인일부터 오늘(한국 시간)까지만 받고, 미래이거나 승인일 전이면 `400`입니다. 출고 시각(`shippedAt`)과 따로 저장합니다.
+            - `trackingNumber`(선택, 50자 이하): 송장번호. `shipMemo`(선택, 500자 이하): 출고 메모. 앞뒤 공백을 지운 뒤 길이를 검사하고, 비우면 `null`로 저장합니다.
+            - 세 값은 **처음 출고를 누른 요청**의 값으로 남습니다. 재고 처리 결과를 받지 못해 다시 출고할 때 다른 값을 보내도 처음 값을 유지합니다.
             - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 요청서를 바꿨으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 출고를 끝냈으면 `409`(`SALES_ORDER_INVALID_STATUS` 또는 `CONCURRENT_MODIFICATION`)입니다.
             - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 다시 출고하면(다른 직원이어도) 처음 출고한 사람으로 재고 확정을 요청하므로, 재고는 한 번만 빠지고 출고자도 Inventory 출고 이력과 같습니다.
             - 다시 출고할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
             - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 출고가 끝났으면 `503` 대신 출고된 요청서 상세(`200`)를 돌려줍니다.
             - 재고 예약이 없거나 해제된 요청서는 `409 SALES_ORDER_RESERVATION_INVALID`입니다. (재고 예약 도입 전에 승인된 요청서 포함)
+            - 본사 취소를 시작한(재고 해제 결과를 기다리는, 상세의 `hqCancelStarted`가 `true`인) 요청서는 `409 SALES_ORDER_INVALID_STATUS`입니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "출고 성공 (출고된 요청서 상세 반환)", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = SHIP_RESPONSE)))
-    @ApiResponse(responseCode = "400", description = "`version` 누락",
+    @ApiResponse(responseCode = "400", description = "`version`·`shippedDate` 누락, 출고 일자가 미래이거나 승인일 전, 송장번호·메모 길이 초과",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVALID_REQUEST)))
@@ -538,7 +596,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
-    @RequireRoles({Role.HQ_STAFF})
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER, Role.HQ_STAFF})
     @PostMapping("/{soNumber}/ship")
     ApiResult<SalesOrderDetailResponse> shipSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
@@ -643,6 +701,12 @@ public interface SalesOrderApi {
               "reason": "중복 요청으로 취소"
             }""";
 
+    String HQ_CANCEL_REQUEST = """
+            {
+              "version": 3,
+              "reason": "지점 요청으로 출고 전 취소"
+            }""";
+
     String REJECT_REQUEST = """
             {
               "reason": "본사 재고 부족으로 다음 주에 다시 요청해 주세요"
@@ -650,7 +714,10 @@ public interface SalesOrderApi {
 
     String SHIP_REQUEST = """
             {
-              "version": 3
+              "version": 3,
+              "shippedDate": "2026-12-10",
+              "trackingNumber": "6123-4567-8901",
+              "shipMemo": "오후 자체 트럭 배송"
             }""";
 
     String RECEIVE_REQUEST = """
@@ -684,6 +751,8 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -695,6 +764,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "shippedDate": null,
+                "trackingNumber": null,
+                "shipMemo": null,
                 "receivedBy": null,
                 "receivedByName": null,
                 "receivedAt": null,
@@ -729,6 +801,8 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -740,6 +814,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "shippedDate": null,
+                "trackingNumber": null,
+                "shipMemo": null,
                 "receivedBy": null,
                 "receivedByName": null,
                 "receivedAt": null,
@@ -774,6 +851,8 @@ public interface SalesOrderApi {
                 "cancelledByName": "이상철",
                 "cancelledAt": "2026-12-09T14:00:00",
                 "cancelReason": "중복 요청으로 취소",
+                "cancelledBySide": "BRANCH",
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -785,6 +864,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "shippedDate": null,
+                "trackingNumber": null,
+                "shipMemo": null,
                 "receivedBy": null,
                 "receivedByName": null,
                 "receivedAt": null,
@@ -819,6 +901,8 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",
@@ -830,6 +914,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "shippedDate": null,
+                "trackingNumber": null,
+                "shipMemo": null,
                 "receivedBy": null,
                 "receivedByName": null,
                 "receivedAt": null,
@@ -837,6 +924,56 @@ public interface SalesOrderApi {
                 "receiveDiscrepancyReason": null,
                 "receiveMemo": null,
                 "version": 3,
+                "lines": [
+                  { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
+                  { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
+                ]
+              },
+              "error": null
+            }""";
+
+    String HQ_CANCEL_RESPONSE = """
+            {
+              "success": true,
+              "data": {
+                "soNumber": "SO-2026-0001",
+                "branchCode": "WH-BR-001",
+                "status": "CANCELLED",
+                "urgent": true,
+                "note": "정비 대기 차량 2대",
+                "requestedBy": "BR001",
+                "requestedByName": "이상철",
+                "requestedAt": "2026-12-09T10:30:00",
+                "requestedDeliveryDate": "2026-12-16",
+                "totalQuantity": null,
+                "totalAmount": 109000,
+                "cancelledBy": "HQ001",
+                "cancelledByName": "김영희",
+                "cancelledAt": "2026-12-10T09:30:00",
+                "cancelReason": "지점 요청으로 출고 전 취소",
+                "cancelledBySide": "HQ",
+                "hqCancelStarted": true,
+                "approvedBy": "HQ002",
+                "approvedByName": "박철수",
+                "approvedAt": "2026-12-09T15:00:00",
+                "rejectedBy": null,
+                "rejectedByName": null,
+                "rejectedAt": null,
+                "rejectReason": null,
+                "fromWarehouseCode": "WH-HQ-001",
+                "shippedBy": null,
+                "shippedByName": null,
+                "shippedAt": null,
+                "shippedDate": null,
+                "trackingNumber": null,
+                "shipMemo": null,
+                "receivedBy": null,
+                "receivedByName": null,
+                "receivedAt": null,
+                "receivingStarted": false,
+                "receiveDiscrepancyReason": null,
+                "receiveMemo": null,
+                "version": 5,
                 "lines": [
                   { "lineNo": 1, "sku": "OIL-FLT-001", "name": "오일필터", "unit": "EA", "unitPrice": 3200, "quantity": 10, "priority": "URGENT", "receivedQuantity": null },
                   { "lineNo": 2, "sku": "BRK-PAD-FR-001", "name": "브레이크 패드 (전륜)", "unit": "SET", "unitPrice": 38500, "quantity": 2, "priority": "NORMAL", "receivedQuantity": null }
@@ -864,6 +1001,8 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -875,6 +1014,9 @@ public interface SalesOrderApi {
                 "shippedBy": null,
                 "shippedByName": null,
                 "shippedAt": null,
+                "shippedDate": null,
+                "trackingNumber": null,
+                "shipMemo": null,
                 "receivedBy": null,
                 "receivedByName": null,
                 "receivedAt": null,
@@ -909,6 +1051,8 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",
@@ -920,6 +1064,9 @@ public interface SalesOrderApi {
                 "shippedBy": "HQ003",
                 "shippedByName": "최민수",
                 "shippedAt": "2026-12-10T09:00:00",
+                "shippedDate": "2026-12-10",
+                "trackingNumber": "6123-4567-8901",
+                "shipMemo": "오후 자체 트럭 배송",
                 "receivedBy": null,
                 "receivedByName": null,
                 "receivedAt": null,
@@ -954,6 +1101,8 @@ public interface SalesOrderApi {
                 "cancelledByName": null,
                 "cancelledAt": null,
                 "cancelReason": null,
+                "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",
@@ -965,6 +1114,9 @@ public interface SalesOrderApi {
                 "shippedBy": "HQ003",
                 "shippedByName": "최민수",
                 "shippedAt": "2026-12-10T09:00:00",
+                "shippedDate": "2026-12-10",
+                "trackingNumber": "6123-4567-8901",
+                "shipMemo": "오후 자체 트럭 배송",
                 "receivedBy": "BR001",
                 "receivedByName": "이상철",
                 "receivedAt": "2026-12-11T10:00:00",

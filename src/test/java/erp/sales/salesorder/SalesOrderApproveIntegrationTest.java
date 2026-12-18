@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -119,6 +120,19 @@ class SalesOrderApproveIntegrationTest {
                 .containsEntry("from_warehouse_code", "WH-HQ-001")
                 .containsEntry("reservation_id", 7L)
                 .containsEntry("approved_by", "HQ002");
+    }
+
+    @Test
+    @DisplayName("관리자도 승인 대기 요청서를 승인할 수 있고, 재고를 예약해 APPROVED가 된다")
+    void approve_byAdmin() throws Exception {
+        mockMvc.perform(post(URL + "/SO-APV-0002/approve")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.approvedBy").value("HQ002"));
+
+        verify(inventoryClient).reserve(eq("SO-APV-0002"), eq("WH-HQ-001"), eq("HQ002"), anyList());
+        assertThat(savedRow("SO-APV-0002")).containsEntry("status", "APPROVED");
     }
 
     @Test

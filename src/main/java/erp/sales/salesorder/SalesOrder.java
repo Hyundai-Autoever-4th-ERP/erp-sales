@@ -27,6 +27,8 @@ public class SalesOrder {
 
     // 도착 메모 최대 길이 (화면 SO-06)
     private static final int MAX_RECEIVE_MEMO_LENGTH = 500;
+    private static final int MAX_TRACKING_NUMBER_LENGTH = 50;
+    private static final int MAX_SHIP_MEMO_LENGTH = 500;
 
     // 요청서 ID
     @Id
@@ -83,6 +85,11 @@ public class SalesOrder {
 
     private String cancelReason;
 
+    // 취소한 쪽 (지점 취소 BRANCH, 본사 취소 HQ, 취소 전에는 null)
+    // 본사 취소는 재고 해제 결과를 기다리는 동안(APPROVED)에도 HQ로 남아 있어 출고를 막는다
+    @Enumerated(EnumType.STRING)
+    private SalesOrderCancelSide cancelledBySide;
+
     // 승인자 사번, 승인 시점 이름, 승인 시각 (승인 전에는 null)
     private String approvedBy;
 
@@ -110,6 +117,13 @@ public class SalesOrder {
     private String shippedByName;
 
     private LocalDateTime shippedAt;
+
+    // 출고 입력값: 실제 출고한 날, 송장번호, 출고 메모 (처음 출고를 누를 때 남긴 값, 출고 전에는 null)
+    private LocalDate shippedDate;
+
+    private String trackingNumber;
+
+    private String shipMemo;
 
     // 수령자 사번, 수령 시점 이름, 수령 시각 (지점 도착 확인을 처음 누른 사람·시각, 도착 확인 전에는 null)
     private String receivedBy;
@@ -230,6 +244,7 @@ public class SalesOrder {
         this.cancelledByName = cancelledByName;
         this.cancelledAt = cancelledAt;
         this.cancelReason = cancelReason;
+        this.cancelledBySide = SalesOrderCancelSide.BRANCH;
     }
 
     // 승인 시작: 승인 대기(REQUESTED) → 승인 처리 중(APPROVING), 재고를 잡을 본사 창고를 정하고 시도 기록을 새로 시작한다
@@ -306,14 +321,42 @@ public class SalesOrder {
 
     // 출고 시작: 승인(APPROVED) 상태에서 처음 출고를 누른 사람·시각을 남긴다
     // 이미 출고를 시작했으면 처음 사람·시각을 그대로 둔다 (재고 확정 결과를 몰라 다른 직원이 다시 출고할 때)
-    public void startShipping(String shippedBy, String shippedByName, LocalDateTime shippedAt) {
+    public void startShipping(String shippedBy, String shippedByName, LocalDateTime shippedAt, ShippingInfo shipping) {
         requireStatus(SalesOrderStatus.APPROVED);
+        // 본사 취소를 시작한 요청서는 재고 예약이 풀렸을 수 있어서 출고할 수 없다
+        if (isHqCancelStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        validateShipping(shipping, shippedAt.toLocalDate());
         if (this.shippedBy != null) {
             return;
         }
         this.shippedBy = shippedBy;
         this.shippedByName = shippedByName;
         this.shippedAt = shippedAt;
+        this.shippedDate = shipping.shippedDate();
+        this.trackingNumber = trimToNull(shipping.trackingNumber());
+        this.shipMemo = trimToNull(shipping.memo());
+    }
+
+    // 출고 입력값 검사: 출고 일자는 필수이고 승인일부터 오늘(한국 시간)까지, 송장번호 50자·메모 500자 이하 (어기면 400)
+    // 승인 시각이 없는 예전 요청서는 승인일을 검사하지 않는다
+    // 다시 출고할 때도 검사한다 (값은 처음 출고할 때 남긴 것을 그대로 둔다)
+    private void validateShipping(ShippingInfo shipping, LocalDate today) {
+        if (shipping == null || shipping.shippedDate() == null || shipping.shippedDate().isAfter(today)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (approvedAt != null && shipping.shippedDate().isBefore(approvedAt.toLocalDate())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        String trackingNumber = trimToNull(shipping.trackingNumber());
+        if (trackingNumber != null && trackingNumber.length() > MAX_TRACKING_NUMBER_LENGTH) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        String memo = trimToNull(shipping.memo());
+        if (memo != null && memo.length() > MAX_SHIP_MEMO_LENGTH) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
     }
 
     // 이미 출고를 시작했는지 (처음 출고자가 남아 있는지)
@@ -328,6 +371,52 @@ public class SalesOrder {
             throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
         }
         this.status = SalesOrderStatus.SHIPPED;
+    }
+
+    // 본사 취소 시작: 승인(APPROVED) 상태에서 처음 본사 취소를 누른 사람·시각·사유를 남긴다
+    // 이미 시작했으면 처음 사람·시각·사유를 그대로 둔다 (재고 해제 결과를 몰라 다른 직원이 다시 취소할 때)
+    // 출고를 시작한 요청서는 재고가 이미 빠졌을 수 있어서 취소할 수 없다
+    public void startHqCancel(String cancelledBy, String cancelledByName, LocalDateTime cancelledAt, String cancelReason) {
+        if (cancelReason == null || cancelReason.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (isShippingStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        if (isHqCancelStarted()) {
+            return;
+        }
+        this.cancelledBy = cancelledBy;
+        this.cancelledByName = cancelledByName;
+        this.cancelledAt = cancelledAt;
+        this.cancelReason = cancelReason;
+        this.cancelledBySide = SalesOrderCancelSide.HQ;
+    }
+
+    // 본사 취소 시작 기록 지우기: 예약이 이미 확정돼(출고에 쓰임) 취소할 수 없으면
+    // 시작 기록을 지워 다시 출고할 수 있게 되돌린다
+    public void abortHqCancel() {
+        requireStatus(SalesOrderStatus.APPROVED);
+        this.cancelledBy = null;
+        this.cancelledByName = null;
+        this.cancelledAt = null;
+        this.cancelReason = null;
+        this.cancelledBySide = null;
+    }
+
+    // 이미 본사 취소를 시작했는지 (처음 본사 취소자가 남아 있는지)
+    public boolean isHqCancelStarted() {
+        return cancelledBySide == SalesOrderCancelSide.HQ;
+    }
+
+    // 본사 취소: 승인(APPROVED) → 취소(CANCELLED). 취소자·시각·사유는 본사 취소를 시작할 때 남긴 값
+    public void hqCancel() {
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (!isHqCancelStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        this.status = SalesOrderStatus.CANCELLED;
     }
 
     // 도착 확인 시작: 출고(SHIPPED) 상태에서 처음 도착 확인을 누른 사람·시각을 남긴다
@@ -473,6 +562,11 @@ public class SalesOrder {
     // 빈 메모는 없는 것으로 본다
     private static String normalizeMemo(String memo) {
         return memo == null || memo.isBlank() ? null : memo;
+    }
+
+    // 출고 입력값의 앞뒤 공백을 지우고, 비어 있으면 null
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
     }
 
     // 지금 상태가 아니면 409

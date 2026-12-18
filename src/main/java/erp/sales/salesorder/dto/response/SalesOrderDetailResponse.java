@@ -2,6 +2,7 @@ package erp.sales.salesorder.dto.response;
 
 import erp.sales.salesorder.ArrivalDiscrepancyReason;
 import erp.sales.salesorder.SalesOrder;
+import erp.sales.salesorder.SalesOrderCancelSide;
 import erp.sales.salesorder.SalesOrderStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -42,6 +43,10 @@ public record SalesOrderDetailResponse(
         LocalDateTime cancelledAt,
         @Schema(description = "취소 사유 (취소 전에는 null)", example = "중복 요청으로 취소", nullable = true)
         String cancelReason,
+        @Schema(description = "취소한 쪽 (BRANCH 지점 취소, HQ 본사 취소, 취소 전에는 null)", example = "BRANCH", nullable = true)
+        SalesOrderCancelSide cancelledBySide,
+        @Schema(description = "본사 취소를 시작했는지 (true이고 APPROVED면 재고 해제 결과를 기다리는 중이라 출고할 수 없고, 다시 본사 취소하면 된다)", example = "false")
+        boolean hqCancelStarted,
         @Schema(description = "승인자 사번 (승인 전에는 null)", example = "HQ002", nullable = true)
         String approvedBy,
         @Schema(description = "승인자 이름 (승인 시점 이름, 승인 전에는 null)", example = "박철수", nullable = true)
@@ -64,6 +69,12 @@ public record SalesOrderDetailResponse(
         String shippedByName,
         @Schema(description = "출고 시각 (처음 출고를 누른 시각, 출고 전에는 null)", example = "2026-12-12T09:00:00", nullable = true)
         LocalDateTime shippedAt,
+        @Schema(description = "출고 일자 (출고할 때 입력한 실제 출고한 날, 출고 전에는 null)", example = "2026-12-12", nullable = true)
+        LocalDate shippedDate,
+        @Schema(description = "송장번호 (출고할 때 입력, 없거나 출고 전에는 null)", example = "6123-4567-8901", nullable = true)
+        String trackingNumber,
+        @Schema(description = "출고 메모 (출고할 때 입력, 없거나 출고 전에는 null)", example = "오후 자체 트럭 배송", nullable = true)
+        String shipMemo,
         @Schema(description = "수령자 사번 (지점에서 처음 도착 확인을 누른 사람, 도착 전에는 null)", example = "BR001", nullable = true)
         String receivedBy,
         @Schema(description = "수령자 이름 (도착 확인 시점 이름, 도착 전에는 null)", example = "이상철", nullable = true)
@@ -93,6 +104,8 @@ public record SalesOrderDetailResponse(
                 // 검수 내용(도착 수량·차이 사유·메모)은 도착 확인을 시작하면 바로 보여 준다
                 // (지점 재고 반영 결과를 받지 못했을 때 다른 직원이 처음과 같은 내용으로 다시 확인할 수 있게)
                 boolean receivingStarted = salesOrder.isReceivingStarted();
+                // 본사 취소를 시작했지만 재고 해제 전(APPROVED)이면 취소자·사유를 보여 주지 않는다
+                boolean cancelled = salesOrder.getStatus() == SalesOrderStatus.CANCELLED;
                 return new SalesOrderDetailResponse(
                         salesOrder.getSoNumber(),
                         salesOrder.getBranchCode(),
@@ -105,10 +118,12 @@ public record SalesOrderDetailResponse(
                         salesOrder.getRequestedDeliveryDate(),
                         salesOrder.getTotalQuantity(),
                         salesOrder.getTotalAmount(),
-                        salesOrder.getCancelledBy(),
-                        salesOrder.getCancelledByName(),
-                        salesOrder.getCancelledAt(),
-                        salesOrder.getCancelReason(),
+                        cancelled ? salesOrder.getCancelledBy() : null,
+                        cancelled ? salesOrder.getCancelledByName() : null,
+                        cancelled ? salesOrder.getCancelledAt() : null,
+                        cancelled ? salesOrder.getCancelReason() : null,
+                        cancelled ? salesOrder.getCancelledBySide() : null,
+                        salesOrder.isHqCancelStarted(),
                         salesOrder.getApprovedBy(),
                         salesOrder.getApprovedByName(),
                         salesOrder.getApprovedAt(),
@@ -120,6 +135,9 @@ public record SalesOrderDetailResponse(
                         shipped ? salesOrder.getShippedBy() : null,
                         shipped ? salesOrder.getShippedByName() : null,
                         shipped ? salesOrder.getShippedAt() : null,
+                        shipped ? salesOrder.getShippedDate() : null,
+                        shipped ? salesOrder.getTrackingNumber() : null,
+                        shipped ? salesOrder.getShipMemo() : null,
                         received ? salesOrder.getReceivedBy() : null,
                         received ? salesOrder.getReceivedByName() : null,
                         received ? salesOrder.getReceivedAt() : null,

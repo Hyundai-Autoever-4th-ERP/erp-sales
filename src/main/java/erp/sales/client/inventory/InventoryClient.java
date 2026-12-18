@@ -16,6 +16,10 @@ public interface InventoryClient {
     // 이미 확정된 예약이면 Inventory가 다시 빼지 않고 성공을 돌려준다 (재시도해도 안전)
     void confirmReservation(Long reservationId, String performedBy, String performedByName);
 
+    // 예약 해제: 승인할 때 잡아 둔 본사 창고 재고 예약을 푼다 (본사 취소)
+    // 이미 해제된 예약이면 Inventory가 다시 풀지 않고 성공을 돌려준다 (재시도해도 안전)
+    void cancelReservation(Long reservationId);
+
     // 지점 입고: 본사에서 출고한 요청서의 물품이 지점에 도착하면, 받은 수량만큼 지점 창고 재고를 늘린다
     // referenceNo는 출고할 때 쓴 요청 번호, 같은 내용으로 다시 요청하면 Inventory가 다시 늘리지 않는다 (재시도해도 안전)
     void receiveAtBranch(String referenceNo, String receivingWarehouseCode, String performedBy, String performedByName,

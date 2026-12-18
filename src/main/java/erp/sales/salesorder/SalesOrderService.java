@@ -297,7 +297,7 @@ public class SalesOrderService {
     // 처음 출고를 누른 사람·시각을 먼저 저장하고 Inventory에는 매번 그 사람으로 확정을 요청한다
     // 출고 대기에서는 출고 말고 갈 상태가 없어 중간 상태 없이 APPROVED로 두고 다시 출고하면 된다
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, AuthUser user) {
+    public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, ShippingInfo shipping, AuthUser user) {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
 
         // 1. 처음 출고하는 사람·시각을 저장하고, Inventory에 보낼 예약 ID와 출고자를 꺼내 둔다
@@ -317,7 +317,8 @@ public class SalesOrderService {
                 throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
             }
 
-            salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+            salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)),
+                    shipping);
             salesOrderRepository.flush();
             return new ShippingAttempt(salesOrder.getReservationId(), salesOrder.getShippedBy(),
                     salesOrder.getShippedByName());
@@ -353,6 +354,76 @@ public class SalesOrderService {
             SalesOrder salesOrder = findForReview(soNumber);
             if (salesOrder.getStatus() != SalesOrderStatus.SHIPPED) {
                 salesOrder.ship();
+                salesOrderRepository.flush();
+            }
+            return SalesOrderDetailResponse.from(salesOrder);
+        });
+    }
+
+    // 본사 취소: APPROVED → CANCELLED (관리자·본사 매니저)
+    // 승인할 때 잡은 재고 예약을 Inventory에서 해제한다 (재고 예약 도입 전에 승인돼 예약이 없으면 부르지 않는다)
+    // 해제 결과를 모르고 끝나 다른 직원이 다시 취소해도 같은 취소 기록이 남도록, 처음 취소를 누른 사람·시각·사유를 먼저 저장한다
+    // 해제 결과를 모르면(503) APPROVED로 두고 출고를 막는다, 다시 취소하면 처음 취소자로 끝낸다
+    // Inventory에 예약이 없으면 잡혀 있는 재고도 없으므로 해제 없이 취소를 끝낸다
+    // 예약이 이미 확정됐으면(출고에 쓰임) 취소할 수 없으므로 시작 기록을 지운다
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public SalesOrderDetailResponse hqCancelSalesOrder(String soNumber, Long version, String reason, AuthUser user) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+
+        // 1. 처음 취소하는 사람·시각·사유를 저장하고, Inventory에 보낼 예약 ID를 꺼내 둔다
+        HqCancelAttempt attempt = transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            // 이미 본사 취소를 시작한 요청서는 그때 버전이 올라가 있으므로, 다시 취소할 때는 처음 누른 화면의 버전(현재 - 1)과 현재 버전만 받는다
+            if (!isRetryVersionAccepted(salesOrder.getVersion(), salesOrder.isHqCancelStarted(), version)) {
+                throw new BusinessException(ErrorCode.CONCURRENT_MODIFICATION);
+            }
+            salesOrder.startHqCancel(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)),
+                    reason);
+            salesOrderRepository.flush();
+            return new HqCancelAttempt(salesOrder.getReservationId());
+        });
+
+        // 2. 예약 해제 (이미 해제된 예약이면 Inventory는 다시 풀지 않고 성공을 돌려준다)
+        if (attempt.reservationId() != null) {
+            try {
+                inventoryClient.cancelReservation(attempt.reservationId());
+            } catch (RuntimeException e) {
+                ErrorCode errorCode = e instanceof BusinessException business ? business.getErrorCode() : null;
+                // Inventory에 예약이 없으면(404) 잡혀 있는 재고도 없으므로, 예약이 없는 요청서처럼 해제 없이 3단계로 넘어가 취소를 끝낸다
+                if (errorCode != ErrorCode.SALES_ORDER_RESERVATION_INVALID) {
+                    // 예약이 이미 확정됐으면(출고에 쓰임) 결과가 분명하므로 시작 기록을 지우고 그대로 돌려준다 (다시 출고하면 출고가 끝난다)
+                    // 그사이 다른 시도가 취소를 끝냈으면 그대로 둔다
+                    if (errorCode == ErrorCode.SALES_ORDER_INVALID_STATUS) {
+                        transaction.executeWithoutResult(status -> {
+                            SalesOrder salesOrder = findForReview(soNumber);
+                            if (salesOrder.getStatus() == SalesOrderStatus.APPROVED && salesOrder.isHqCancelStarted()) {
+                                salesOrder.abortHqCancel();
+                                salesOrderRepository.flush();
+                            }
+                        });
+                        throw e;
+                    }
+                    // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 취소가 끝났을 수 있으므로 다시 읽는다
+                    // 이미 취소됐으면 취소된 상세를 돌려주고, 아직 출고 대기면 결과를 모르는 그대로 오류를 돌려준다
+                    SalesOrderDetailResponse alreadyCancelled = transaction.execute(status -> {
+                        SalesOrder salesOrder = findForReview(soNumber);
+                        return salesOrder.getStatus() == SalesOrderStatus.CANCELLED
+                                ? SalesOrderDetailResponse.from(salesOrder)
+                                : null;
+                    });
+                    if (alreadyCancelled != null) {
+                        return alreadyCancelled;
+                    }
+                    throw e;
+                }
+            }
+        }
+
+        // 3. 취소 완료 (다른 시도가 먼저 취소했으면 취소된 상세를 돌려준다)
+        return transaction.execute(status -> {
+            SalesOrder salesOrder = findForReview(soNumber);
+            if (salesOrder.getStatus() != SalesOrderStatus.CANCELLED) {
+                salesOrder.hqCancel();
                 salesOrderRepository.flush();
             }
             return SalesOrderDetailResponse.from(salesOrder);
@@ -721,6 +792,10 @@ public class SalesOrderService {
 
     // 출고 한 번의 시도: 확정할 예약 ID, 처음 출고자 사번
     private record ShippingAttempt(Long reservationId, String shippedBy, String shippedByName) {
+    }
+
+    // 본사 취소 한 번의 시도: 해제할 예약 ID (재고 예약 도입 전에 승인된 요청서는 null)
+    private record HqCancelAttempt(Long reservationId) {
     }
 
     // 도착 확인 한 번의 시도: 받는 지점 창고, 처음 수령자 사번·이름·수령 시각, 받은 품목

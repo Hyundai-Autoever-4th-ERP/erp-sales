@@ -85,24 +85,32 @@ public class SalesOrderController implements SalesOrderApi {
         return ApiResult.success(salesOrderService.cancelSalesOrder(soNumber, request.version(), request.reason(), user));
     }
 
-    // 승인 → 본사 매니저만, 승인 대기(REQUESTED) 요청서만
+    // 승인 → 관리자·본사 매니저만, 승인 대기(REQUESTED) 요청서만
     @Override
     public ApiResult<SalesOrderDetailResponse> approveSalesOrder(AuthUser user, String soNumber) {
         return ApiResult.success(salesOrderService.approveSalesOrder(soNumber, user));
     }
 
-    // 반려 → 본사 매니저만, 승인 대기(REQUESTED) 요청서만, 사유 필수
+    // 반려 → 관리자·본사 매니저만, 승인 대기(REQUESTED) 요청서만, 사유 필수
     @Override
     public ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
             AuthUser user, String soNumber, SalesOrderRejectRequest request) {
         return ApiResult.success(salesOrderService.rejectSalesOrder(soNumber, request.reason(), user));
     }
 
-    // 출고 → 본사 직원만, 승인(APPROVED) 요청서만, 본사 창고 재고 차감
+    // 본사 취소 → 관리자·본사 매니저만, 승인(APPROVED)된 출고 전 요청서만, 사유 필수, 본사 창고 재고 예약 해제
+    @Override
+    public ApiResult<SalesOrderDetailResponse> hqCancelSalesOrder(
+            AuthUser user, String soNumber, SalesOrderCancelRequest request) {
+        return ApiResult.success(salesOrderService.hqCancelSalesOrder(soNumber, request.version(), request.reason(), user));
+    }
+
+    // 출고 → 관리자·본사 매니저·본사 직원만, 승인(APPROVED) 요청서만, 본사 창고 재고 차감
     @Override
     public ApiResult<SalesOrderDetailResponse> shipSalesOrder(
             AuthUser user, String soNumber, SalesOrderShipRequest request) {
-        return ApiResult.success(salesOrderService.shipSalesOrder(soNumber, request.version(), user));
+        ShippingInfo shipping = new ShippingInfo(request.shippedDate(), request.trackingNumber(), request.shipMemo());
+        return ApiResult.success(salesOrderService.shipSalesOrder(soNumber, request.version(), shipping, user));
     }
 
     // 도착 확인 → 지점 사용자만, 자기 지점의 출고(SHIPPED) 요청서만, 지점 창고 재고 증가
