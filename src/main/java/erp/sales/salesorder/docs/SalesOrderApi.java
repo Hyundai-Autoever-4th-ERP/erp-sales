@@ -409,7 +409,7 @@ public interface SalesOrderApi {
     @Operation(summary = "지점 발주 요청서 승인", description = """
             승인 대기 요청서를 본사가 승인하고, 본사 창고 재고를 예약합니다. 상태가 `APPROVED`(승인, 출고 대기)가 됩니다.
 
-            **허용 역할**: HQ_MANAGER
+            **허용 역할**: ADMIN, HQ_MANAGER
 
             **동작 규칙**
             - `REQUESTED`(승인 대기)와 `APPROVING`(승인 처리 중)만 승인할 수 있습니다.
@@ -447,7 +447,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
-    @RequireRoles({Role.HQ_MANAGER})
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER})
     @PostMapping("/{soNumber}/approve")
     ApiResult<SalesOrderDetailResponse> approveSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
@@ -457,7 +457,7 @@ public interface SalesOrderApi {
     @Operation(summary = "지점 발주 요청서 반려", description = """
             승인 대기 요청서를 본사가 반려합니다. 상태가 `REJECTED`(반려)가 됩니다.
 
-            **허용 역할**: HQ_MANAGER
+            **허용 역할**: ADMIN, HQ_MANAGER
 
             **동작 규칙**
             - `REQUESTED`(승인 대기)만 반려할 수 있습니다.
@@ -487,7 +487,7 @@ public interface SalesOrderApi {
                             @ExampleObject(name = "반려할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
                             @ExampleObject(name = "승인 처리 중", value = SALES_ORDER_APPROVING)
                     }))
-    @RequireRoles({Role.HQ_MANAGER})
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER})
     @PostMapping("/{soNumber}/reject")
     ApiResult<SalesOrderDetailResponse> rejectSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,
@@ -502,7 +502,7 @@ public interface SalesOrderApi {
     @Operation(summary = "지점 발주 요청서 출고", description = """
             승인된 요청서를 본사 창고에서 출고합니다. 상태가 `SHIPPED`(배송 중)가 됩니다.
 
-            **허용 역할**: HQ_STAFF
+            **허용 역할**: ADMIN, HQ_MANAGER, HQ_STAFF
 
             **동작 규칙**
             - `APPROVED`(승인, 출고 대기)만 출고할 수 있습니다.
@@ -538,7 +538,7 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVENTORY_SERVICE_UNAVAILABLE)))
-    @RequireRoles({Role.HQ_STAFF})
+    @RequireRoles({Role.ADMIN, Role.HQ_MANAGER, Role.HQ_STAFF})
     @PostMapping("/{soNumber}/ship")
     ApiResult<SalesOrderDetailResponse> shipSalesOrder(
             @Parameter(hidden = true) @CurrentUser AuthUser user,

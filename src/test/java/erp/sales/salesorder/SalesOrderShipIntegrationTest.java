@@ -126,8 +126,25 @@ class SalesOrderShipIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"HQ_MANAGER", "ADMIN", "BRANCH_MANAGER", "BRANCH_STAFF"})
-    @DisplayName("본사 직원이 아니면 출고할 수 없어 403이고 재고를 건드리지 않는다")
+    @ValueSource(strings = {"ADMIN", "HQ_MANAGER"})
+    @DisplayName("관리자·본사 매니저도 승인된 요청서를 출고할 수 있고, 재고 예약을 확정해 SHIPPED가 된다")
+    void ship_byAdminOrHqManager(String role) throws Exception {
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(role))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 0}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.shippedBy").value("HQ002"));
+
+        verify(inventoryClient).confirmReservation(7L, "HQ002", "박철수");
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "SHIPPED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BRANCH_MANAGER", "BRANCH_STAFF"})
+    @DisplayName("지점 사용자는 출고할 수 없어 403이고 재고를 건드리지 않는다")
     void ship_forbidden(String role) throws Exception {
         mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(role))
