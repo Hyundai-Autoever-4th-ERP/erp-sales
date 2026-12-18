@@ -72,8 +72,8 @@ class SalesOrderReviewIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"HQ_STAFF", "ADMIN", "BRANCH_MANAGER", "BRANCH_STAFF"})
-    @DisplayName("본사 매니저가 아니면 승인·반려할 수 없어 403이고 상태는 그대로다")
+    @ValueSource(strings = {"HQ_STAFF", "BRANCH_MANAGER", "BRANCH_STAFF"})
+    @DisplayName("관리자·본사 매니저가 아니면 승인·반려할 수 없어 403이고 상태는 그대로다")
     void approveAndReject_forbidden(String role) throws Exception {
         String soNumber = createRequested();
 
@@ -90,6 +90,21 @@ class SalesOrderReviewIntegrationTest {
 
         mockMvc.perform(get(URL + "/" + soNumber))
                 .andExpect(jsonPath("$.data.status").value("REQUESTED"));
+    }
+
+    @Test
+    @DisplayName("관리자도 승인 대기 요청서를 반려할 수 있다")
+    void reject_byAdmin() throws Exception {
+        String soNumber = createRequested();
+
+        mockMvc.perform(post(URL + "/" + soNumber + "/reject")
+                        .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer("ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "중복 요청"}"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.rejectReason").value("중복 요청"));
     }
 
     @Test
