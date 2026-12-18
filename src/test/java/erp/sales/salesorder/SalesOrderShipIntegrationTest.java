@@ -251,6 +251,44 @@ class SalesOrderShipIntegrationTest {
     }
 
     @Test
+    @DisplayName("출고 일자가 승인일 전이면 400이고, 승인일 당일이면 출고할 수 있다")
+    void ship_beforeApprovalDate() throws Exception {
+        jdbcTemplate.update("update sales_orders set approved_at = ? where so_number = ?",
+                NOW.minusDays(1), "SO-SHP-0001");
+
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s"}""".formatted(TODAY.minusDays(2)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        verifyNoInteractions(inventoryClient);
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED").containsEntry("shipped_by", null);
+
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s"}""".formatted(TODAY.minusDays(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.shippedDate").value(TODAY.minusDays(1).toString()));
+    }
+
+    @Test
+    @DisplayName("앞뒤 공백을 지우면 송장번호 50자, 출고 메모 500자인 값은 출고할 수 있다")
+    void ship_maxLengthAfterStrip() throws Exception {
+        String trackingNumber = "1".repeat(50);
+        String memo = "가".repeat(500);
+
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s", "trackingNumber": "  %s  ", "shipMemo": " %s "}"""
+                .formatted(TODAY, trackingNumber, memo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.trackingNumber").value(trackingNumber))
+                .andExpect(jsonPath("$.data.shipMemo").value(memo));
+
+        assertThat(savedShipping("SO-SHP-0001"))
+                .containsEntry("tracking_number", trackingNumber)
+                .containsEntry("ship_memo", memo);
+    }
+
+    @Test
     @DisplayName("송장번호가 50자, 출고 메모가 500자를 넘으면 400이고 재고를 건드리지 않는다")
     void ship_tooLong() throws Exception {
         ship("SO-SHP-0001", """

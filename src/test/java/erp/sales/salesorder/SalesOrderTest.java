@@ -611,13 +611,36 @@ class SalesOrderTest {
     }
 
     @Test
-    @DisplayName("출고 일자가 오늘보다 앞이면 출고를 시작할 수 있다")
-    void startShipping_pastShippedDate() {
-        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+    @DisplayName("출고 일자가 승인일 당일이면 출고를 시작할 수 있다")
+    void startShipping_onApprovalDate() {
+        SalesOrder salesOrder = approvedAt(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))),
+                NOW.minusDays(2).withHour(23));
 
         salesOrder.startShipping("HQ003", "최민수", NOW, new ShippingInfo(TODAY.minusDays(2), null, null));
 
         assertThat(salesOrder.getShippedDate()).isEqualTo(TODAY.minusDays(2));
+    }
+
+    @Test
+    @DisplayName("출고 일자가 승인일 전날이면 출고를 시작할 수 없다")
+    void startShipping_beforeApprovalDate() {
+        SalesOrder salesOrder = approvedAt(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))),
+                NOW.minusDays(2).withHour(0));
+
+        assertError(() -> salesOrder.startShipping("HQ003", "최민수", NOW, new ShippingInfo(TODAY.minusDays(3), null, null)),
+                ErrorCode.INVALID_REQUEST);
+
+        assertThat(salesOrder.isShippingStarted()).isFalse();
+    }
+
+    @Test
+    @DisplayName("승인 시각이 없는 예전 요청서는 승인일을 검사하지 않는다")
+    void startShipping_withoutApprovedAt() {
+        SalesOrder salesOrder = approvedAt(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))), null);
+
+        salesOrder.startShipping("HQ003", "최민수", NOW, new ShippingInfo(TODAY.minusDays(30), null, null));
+
+        assertThat(salesOrder.getShippedDate()).isEqualTo(TODAY.minusDays(30));
     }
 
     @Test
@@ -655,7 +678,7 @@ class SalesOrderTest {
     @Test
     @DisplayName("이미 출고를 시작했으면 다른 직원이 다시 시작해도 처음 출고자·시각이 남는다")
     void startShipping_again() {
-        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        SalesOrder salesOrder = approvedAt(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))), NOW.minusDays(3));
         salesOrder.startShipping("HQ003", "최민수", NOW, new ShippingInfo(TODAY, "6123-4567-8901", "첫 메모"));
 
         salesOrder.startShipping("HQ004", "김재고", NOW.plusMinutes(5),
@@ -901,6 +924,12 @@ class SalesOrderTest {
     private SalesOrder approved(SalesOrder salesOrder) {
         salesOrder.startApproving("WH-HQ-001");
         salesOrder.approve(7L, "HQ002", "박철수", NOW);
+        return salesOrder;
+    }
+
+    private SalesOrder approvedAt(SalesOrder salesOrder, LocalDateTime approvedAt) {
+        salesOrder.startApproving("WH-HQ-001");
+        salesOrder.approve(7L, "HQ002", "박철수", approvedAt);
         return salesOrder;
     }
 

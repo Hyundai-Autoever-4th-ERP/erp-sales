@@ -329,10 +329,14 @@ public class SalesOrder {
         this.shipMemo = trimToNull(shipping.memo());
     }
 
-    // 출고 입력값 검사: 출고 일자는 필수이고 오늘(한국 시간)이거나 그 이전, 송장번호 50자·메모 500자 이하 (어기면 400)
+    // 출고 입력값 검사: 출고 일자는 필수이고 승인일부터 오늘(한국 시간)까지, 송장번호 50자·메모 500자 이하 (어기면 400)
+    // 승인 시각이 없는 예전 요청서는 승인일을 검사하지 않는다
     // 다시 출고할 때도 검사한다 (값은 처음 출고할 때 남긴 것을 그대로 둔다)
-    private static void validateShipping(ShippingInfo shipping, LocalDate today) {
+    private void validateShipping(ShippingInfo shipping, LocalDate today) {
         if (shipping == null || shipping.shippedDate() == null || shipping.shippedDate().isAfter(today)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (approvedAt != null && shipping.shippedDate().isBefore(approvedAt.toLocalDate())) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         String trackingNumber = trimToNull(shipping.trackingNumber());

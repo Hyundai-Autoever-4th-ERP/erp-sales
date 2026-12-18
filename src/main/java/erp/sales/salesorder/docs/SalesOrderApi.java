@@ -508,8 +508,8 @@ public interface SalesOrderApi {
             - `APPROVED`(승인, 출고 대기)만 출고할 수 있습니다.
             - 승인할 때 잡아 둔 재고 예약을 확정해 본사 창고 재고를 실제로 뺍니다. 지점 창고 재고는 도착 확인 때 늘어납니다.
             - 출고자는 **처음 출고를 누른** 로그인 사용자, 출고 시각은 그 요청 시각(한국 시간)으로 기록되고 상세 응답에 담깁니다.
-            - **`shippedDate`(필수)**: 실제 출고한 날(`yyyy-MM-dd`). 오늘(한국 시간)이거나 그 이전만 받고, 미래면 `400`입니다. 출고 시각(`shippedAt`)과 따로 저장합니다.
-            - `trackingNumber`(선택, 50자 이하): 송장번호. `shipMemo`(선택, 500자 이하): 출고 메모. 비우면 `null`로 저장합니다.
+            - **`shippedDate`(필수)**: 실제 출고한 날(`yyyy-MM-dd`). 승인일부터 오늘(한국 시간)까지만 받고, 미래이거나 승인일 전이면 `400`입니다. 출고 시각(`shippedAt`)과 따로 저장합니다.
+            - `trackingNumber`(선택, 50자 이하): 송장번호. `shipMemo`(선택, 500자 이하): 출고 메모. 앞뒤 공백을 지운 뒤 길이를 검사하고, 비우면 `null`로 저장합니다.
             - 세 값은 **처음 출고를 누른 요청**의 값으로 남습니다. 재고 처리 결과를 받지 못해 다시 출고할 때 다른 값을 보내도 처음 값을 유지합니다.
             - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 요청서를 바꿨으면 `409 CONCURRENT_MODIFICATION`, 다른 직원이 먼저 출고를 끝냈으면 `409`(`SALES_ORDER_INVALID_STATUS` 또는 `CONCURRENT_MODIFICATION`)입니다.
             - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 다시 출고하면(다른 직원이어도) 처음 출고한 사람으로 재고 확정을 요청하므로, 재고는 한 번만 빠지고 출고자도 Inventory 출고 이력과 같습니다.
@@ -521,7 +521,7 @@ public interface SalesOrderApi {
     @ApiResponse(responseCode = "200", description = "출고 성공 (출고된 요청서 상세 반환)", useReturnTypeSchema = true,
             content = @Content(mediaType = "application/json",
                     examples = @ExampleObject(value = SHIP_RESPONSE)))
-    @ApiResponse(responseCode = "400", description = "`version`·`shippedDate` 누락, 출고 일자가 미래, 송장번호·메모 길이 초과",
+    @ApiResponse(responseCode = "400", description = "`version`·`shippedDate` 누락, 출고 일자가 미래이거나 승인일 전, 송장번호·메모 길이 초과",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = INVALID_REQUEST)))
