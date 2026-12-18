@@ -394,8 +394,8 @@ public class SalesOrder {
         this.cancelledBySide = SalesOrderCancelSide.HQ;
     }
 
-    // 본사 취소 시작 기록 지우기: Inventory가 예약 해제를 거절하면(예약 없음·이미 출고에 쓰임) 풀린 재고가 없으므로
-    // 시작 기록을 지워 다시 출고하거나 취소할 수 있게 되돌린다
+    // 본사 취소 시작 기록 지우기: 예약이 이미 확정돼(출고에 쓰임) 취소할 수 없으면
+    // 시작 기록을 지워 다시 출고할 수 있게 되돌린다
     public void abortHqCancel() {
         requireStatus(SalesOrderStatus.APPROVED);
         this.cancelledBy = null;

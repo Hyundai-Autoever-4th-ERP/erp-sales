@@ -199,6 +199,7 @@ public interface SalesOrderApi {
             - 작성 중(`DRAFT`) 요청서는 같은 지점 사용자만 볼 수 있습니다. 본사·관리자가 조회하면 `404`입니다.
             - 취소 정보(`cancelledBy`, `cancelledByName`, `cancelledAt`, `cancelReason`, `cancelledBySide`)는 취소 전에는 `null`입니다. 본사 취소가 재고 해제 결과를 기다리는 동안(`APPROVED`)에도 `null`입니다.
             - `cancelledBySide`는 취소한 쪽입니다. `BRANCH`(지점 취소), `HQ`(본사 취소)
+            - `hqCancelStarted`는 본사 취소를 시작했는지입니다. `true`이고 `APPROVED`면 재고 해제 결과를 기다리는 중이라 출고할 수 없고, 다시 본사 취소하면 됩니다.
             - `version`은 초안 수정·제출·취소를 요청할 때 그대로 보냅니다. 그 사이 다른 직원이 먼저 바꿨으면 409입니다.
             """)
     @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true,
@@ -511,11 +512,11 @@ public interface SalesOrderApi {
             - 취소 사유는 필수입니다. (공백 불가, 200자 이하)
             - 취소자는 **처음 취소를 누른** 로그인 사용자, 취소 시각은 그 요청 시각(한국 시간)으로 기록되고, 상세 응답에 `cancelledBySide: "HQ"`와 함께 담깁니다.
             - **`version`(필수)**: 상세 조회에서 받은 버전을 보냅니다. 화면을 연 뒤 다른 직원이 요청서를 바꿨으면 `409 CONCURRENT_MODIFICATION`입니다.
-            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 이때는 출고가 막히고(`409 SALES_ORDER_INVALID_STATUS`), 다시 취소하면(다른 직원이어도) 처음 취소자·사유로 끝납니다. 재고 예약은 한 번만 풀립니다.
+            - 재고 처리 결과를 받지 못하면 `503`이고 요청서는 `APPROVED`로 남습니다. 상세의 `hqCancelStarted`가 `true`가 되고 출고가 막히며(`409 SALES_ORDER_INVALID_STATUS`), 다시 취소하면(다른 직원이어도) 처음 취소자·사유로 끝납니다. 재고 예약은 한 번만 풀립니다.
             - 다시 취소할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
             - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 취소가 끝났으면 `503` 대신 취소된 요청서 상세(`200`)를 돌려줍니다.
-            - 재고 예약을 찾을 수 없으면 `409 SALES_ORDER_RESERVATION_INVALID`, 예약이 이미 출고에 쓰였으면 `409 SALES_ORDER_INVALID_STATUS`입니다. 이때는 취소 시작 기록을 지워 요청서를 취소 전 상태로 되돌립니다.
-            - 재고 예약 도입 전에 승인돼 예약이 없는 요청서는 재고를 건드리지 않고 바로 취소합니다.
+            - 재고 예약이 이미 출고에 쓰였으면 `409 SALES_ORDER_INVALID_STATUS`입니다. 이때는 취소 시작 기록을 지워 요청서를 취소 전 상태로 되돌립니다. (다시 출고하면 출고가 끝납니다)
+            - 재고 예약 도입 전에 승인돼 예약이 없는 요청서나, Inventory에서 예약을 찾을 수 없는 요청서는 풀어야 할 재고가 없으므로 해제 없이 바로 취소합니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "취소 성공 (취소된 요청서 상세 반환)", useReturnTypeSchema = true,
@@ -529,13 +530,12 @@ public interface SalesOrderApi {
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = @ExampleObject(value = SALES_ORDER_NOT_FOUND)))
-    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (출고 대기가 아님, 출고를 시작함, 예약이 이미 출고에 쓰임), 화면을 연 뒤 다른 직원이 먼저 처리함 (`version` 불일치), 재고 예약을 찾을 수 없음",
+    @ApiResponse(responseCode = "409", description = "취소할 수 없는 상태 (출고 대기가 아님, 출고를 시작함, 예약이 이미 출고에 쓰임), 화면을 연 뒤 다른 직원이 먼저 처리함 (`version` 불일치)",
             content = @Content(mediaType = "application/json",
                     schema = @Schema(implementation = ApiResult.class),
                     examples = {
                             @ExampleObject(name = "취소할 수 없는 상태", value = SALES_ORDER_INVALID_STATUS),
-                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION),
-                            @ExampleObject(name = "재고 예약 없음", value = SALES_ORDER_RESERVATION_INVALID)
+                            @ExampleObject(name = "동시 수정", value = CONCURRENT_MODIFICATION)
                     }))
     @ApiResponse(responseCode = "503", description = "재고 처리 결과를 받지 못함 (요청서는 `APPROVED`로 남음, 다시 취소)",
             content = @Content(mediaType = "application/json",
@@ -570,7 +570,7 @@ public interface SalesOrderApi {
             - 다시 출고할 때 `version`은 처음 누른 화면의 값이나 새로고침한 상세의 값만 받습니다. 그 밖의 값은 `409 CONCURRENT_MODIFICATION`입니다.
             - 재고 처리 결과를 받지 못했더라도 그사이 다른 직원의 출고가 끝났으면 `503` 대신 출고된 요청서 상세(`200`)를 돌려줍니다.
             - 재고 예약이 없거나 해제된 요청서는 `409 SALES_ORDER_RESERVATION_INVALID`입니다. (재고 예약 도입 전에 승인된 요청서 포함)
-            - 본사 취소를 시작한(재고 해제 결과를 기다리는) 요청서는 `409 SALES_ORDER_INVALID_STATUS`입니다.
+            - 본사 취소를 시작한(재고 해제 결과를 기다리는, 상세의 `hqCancelStarted`가 `true`인) 요청서는 `409 SALES_ORDER_INVALID_STATUS`입니다.
             - 작성 중(`DRAFT`) 요청서는 본사에 보이지 않으므로 `404`입니다.
             """)
     @ApiResponse(responseCode = "200", description = "출고 성공 (출고된 요청서 상세 반환)", useReturnTypeSchema = true,
@@ -752,6 +752,7 @@ public interface SalesOrderApi {
                 "cancelledAt": null,
                 "cancelReason": null,
                 "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -801,6 +802,7 @@ public interface SalesOrderApi {
                 "cancelledAt": null,
                 "cancelReason": null,
                 "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -850,6 +852,7 @@ public interface SalesOrderApi {
                 "cancelledAt": "2026-12-09T14:00:00",
                 "cancelReason": "중복 요청으로 취소",
                 "cancelledBySide": "BRANCH",
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -899,6 +902,7 @@ public interface SalesOrderApi {
                 "cancelledAt": null,
                 "cancelReason": null,
                 "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",
@@ -948,6 +952,7 @@ public interface SalesOrderApi {
                 "cancelledAt": "2026-12-10T09:30:00",
                 "cancelReason": "지점 요청으로 출고 전 취소",
                 "cancelledBySide": "HQ",
+                "hqCancelStarted": true,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",
@@ -997,6 +1002,7 @@ public interface SalesOrderApi {
                 "cancelledAt": null,
                 "cancelReason": null,
                 "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": null,
                 "approvedByName": null,
                 "approvedAt": null,
@@ -1046,6 +1052,7 @@ public interface SalesOrderApi {
                 "cancelledAt": null,
                 "cancelReason": null,
                 "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",
@@ -1095,6 +1102,7 @@ public interface SalesOrderApi {
                 "cancelledAt": null,
                 "cancelReason": null,
                 "cancelledBySide": null,
+                "hqCancelStarted": false,
                 "approvedBy": "HQ002",
                 "approvedByName": "박철수",
                 "approvedAt": "2026-12-09T15:00:00",

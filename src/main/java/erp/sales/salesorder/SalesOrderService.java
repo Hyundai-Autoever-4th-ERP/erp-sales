@@ -364,7 +364,8 @@ public class SalesOrderService {
     // 승인할 때 잡은 재고 예약을 Inventory에서 해제한다 (재고 예약 도입 전에 승인돼 예약이 없으면 부르지 않는다)
     // 해제 결과를 모르고 끝나 다른 직원이 다시 취소해도 같은 취소 기록이 남도록, 처음 취소를 누른 사람·시각·사유를 먼저 저장한다
     // 해제 결과를 모르면(503) APPROVED로 두고 출고를 막는다, 다시 취소하면 처음 취소자로 끝낸다
-    // 해제가 거절되면(예약 없음·이미 출고에 쓰임) 풀린 재고가 없으므로 시작 기록을 지운다
+    // Inventory에 예약이 없으면 잡혀 있는 재고도 없으므로 해제 없이 취소를 끝낸다
+    // 예약이 이미 확정됐으면(출고에 쓰임) 취소할 수 없으므로 시작 기록을 지운다
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SalesOrderDetailResponse hqCancelSalesOrder(String soNumber, Long version, String reason, AuthUser user) {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
@@ -387,30 +388,34 @@ public class SalesOrderService {
             try {
                 inventoryClient.cancelReservation(attempt.reservationId());
             } catch (RuntimeException e) {
-                // Inventory가 거절했으면(예약 없음·이미 출고에 쓰임) 결과가 분명하므로 시작 기록을 지우고 그대로 돌려준다
-                // 그사이 다른 시도가 취소를 끝냈으면 그대로 둔다
-                if (e instanceof BusinessException rejected && isReleaseRejected(rejected)) {
-                    transaction.executeWithoutResult(status -> {
+                ErrorCode errorCode = e instanceof BusinessException business ? business.getErrorCode() : null;
+                // Inventory에 예약이 없으면(404) 잡혀 있는 재고도 없으므로, 예약이 없는 요청서처럼 해제 없이 3단계로 넘어가 취소를 끝낸다
+                if (errorCode != ErrorCode.SALES_ORDER_RESERVATION_INVALID) {
+                    // 예약이 이미 확정됐으면(출고에 쓰임) 결과가 분명하므로 시작 기록을 지우고 그대로 돌려준다 (다시 출고하면 출고가 끝난다)
+                    // 그사이 다른 시도가 취소를 끝냈으면 그대로 둔다
+                    if (errorCode == ErrorCode.SALES_ORDER_INVALID_STATUS) {
+                        transaction.executeWithoutResult(status -> {
+                            SalesOrder salesOrder = findForReview(soNumber);
+                            if (salesOrder.getStatus() == SalesOrderStatus.APPROVED && salesOrder.isHqCancelStarted()) {
+                                salesOrder.abortHqCancel();
+                                salesOrderRepository.flush();
+                            }
+                        });
+                        throw e;
+                    }
+                    // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 취소가 끝났을 수 있으므로 다시 읽는다
+                    // 이미 취소됐으면 취소된 상세를 돌려주고, 아직 출고 대기면 결과를 모르는 그대로 오류를 돌려준다
+                    SalesOrderDetailResponse alreadyCancelled = transaction.execute(status -> {
                         SalesOrder salesOrder = findForReview(soNumber);
-                        if (salesOrder.getStatus() == SalesOrderStatus.APPROVED && salesOrder.isHqCancelStarted()) {
-                            salesOrder.abortHqCancel();
-                            salesOrderRepository.flush();
-                        }
+                        return salesOrder.getStatus() == SalesOrderStatus.CANCELLED
+                                ? SalesOrderDetailResponse.from(salesOrder)
+                                : null;
                     });
+                    if (alreadyCancelled != null) {
+                        return alreadyCancelled;
+                    }
                     throw e;
                 }
-                // 결과를 모르고 끝났어도(503) 응답을 기다리는 사이 다른 직원의 취소가 끝났을 수 있으므로 다시 읽는다
-                // 이미 취소됐으면 취소된 상세를 돌려주고, 아직 출고 대기면 결과를 모르는 그대로 오류를 돌려준다
-                SalesOrderDetailResponse alreadyCancelled = transaction.execute(status -> {
-                    SalesOrder salesOrder = findForReview(soNumber);
-                    return salesOrder.getStatus() == SalesOrderStatus.CANCELLED
-                            ? SalesOrderDetailResponse.from(salesOrder)
-                            : null;
-                });
-                if (alreadyCancelled != null) {
-                    return alreadyCancelled;
-                }
-                throw e;
             }
         }
 
@@ -570,12 +575,6 @@ public class SalesOrderService {
         return e.getErrorCode() == ErrorCode.SALES_ORDER_INSUFFICIENT_STOCK
                 || e.getErrorCode() == ErrorCode.INVALID_SUPPLY_WAREHOUSE
                 || e.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_RELEASED;
-    }
-
-    // Inventory가 예약 해제를 확실히 거절했는지 (예약 없음, 이미 확정된 예약 → 풀린 재고가 없다)
-    private boolean isReleaseRejected(BusinessException e) {
-        return e.getErrorCode() == ErrorCode.SALES_ORDER_RESERVATION_INVALID
-                || e.getErrorCode() == ErrorCode.SALES_ORDER_INVALID_STATUS;
     }
 
     // 요청서 품목 → Inventory 예약 품목 (부품 코드, 수량)

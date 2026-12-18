@@ -45,6 +45,8 @@ public record SalesOrderDetailResponse(
         String cancelReason,
         @Schema(description = "취소한 쪽 (BRANCH 지점 취소, HQ 본사 취소, 취소 전에는 null)", example = "BRANCH", nullable = true)
         SalesOrderCancelSide cancelledBySide,
+        @Schema(description = "본사 취소를 시작했는지 (true이고 APPROVED면 재고 해제 결과를 기다리는 중이라 출고할 수 없고, 다시 본사 취소하면 된다)", example = "false")
+        boolean hqCancelStarted,
         @Schema(description = "승인자 사번 (승인 전에는 null)", example = "HQ002", nullable = true)
         String approvedBy,
         @Schema(description = "승인자 이름 (승인 시점 이름, 승인 전에는 null)", example = "박철수", nullable = true)
@@ -121,6 +123,7 @@ public record SalesOrderDetailResponse(
                         cancelled ? salesOrder.getCancelledAt() : null,
                         cancelled ? salesOrder.getCancelReason() : null,
                         cancelled ? salesOrder.getCancelledBySide() : null,
+                        salesOrder.isHqCancelStarted(),
                         salesOrder.getApprovedBy(),
                         salesOrder.getApprovedByName(),
                         salesOrder.getApprovedAt(),

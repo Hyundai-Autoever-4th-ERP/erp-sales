@@ -104,7 +104,8 @@ class SalesOrderHqCancelIntegrationTest {
                 .andExpect(jsonPath("$.data.cancelledByName").value("박철수"))
                 .andExpect(jsonPath("$.data.cancelledAt").value(NOW.toString()))
                 .andExpect(jsonPath("$.data.cancelReason").value("지점 요청으로 출고 전 취소"))
-                .andExpect(jsonPath("$.data.cancelledBySide").value("HQ"));
+                .andExpect(jsonPath("$.data.cancelledBySide").value("HQ"))
+                .andExpect(jsonPath("$.data.hqCancelStarted").value(true));
 
         verify(inventoryClient).cancelReservation(7L);
         assertThat(savedRow("SO-HCN-0001"))
@@ -221,24 +222,47 @@ class SalesOrderHqCancelIntegrationTest {
         verifyNoInteractions(inventoryClient);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"SALES_ORDER_RESERVATION_INVALID", "SALES_ORDER_INVALID_STATUS"})
-    @DisplayName("예약 해제가 거절되면 그 오류를 반환하고 취소 시작 기록을 지워 다시 출고할 수 있다")
-    void hqCancel_releaseRejected(String errorCode) throws Exception {
-        willThrow(new BusinessException(ErrorCode.valueOf(errorCode)))
+    @Test
+    @DisplayName("Inventory에 예약이 없으면(404) 풀 재고가 없으므로 해제 없이 CANCELLED가 되고, 그 뒤에는 출고할 수 없다")
+    void hqCancel_reservationNotFound() throws Exception {
+        willThrow(new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID))
+                .given(inventoryClient).cancelReservation(anyLong());
+
+        hqCancel("SO-HCN-0001", 0, "취소")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.data.cancelledBy").value("HQ002"))
+                .andExpect(jsonPath("$.data.cancelledBySide").value("HQ"));
+
+        verify(inventoryClient).cancelReservation(7L);
+        assertThat(savedRow("SO-HCN-0001"))
+                .containsEntry("status", "CANCELLED")
+                .containsEntry("cancelled_by_side", "HQ");
+        ship("SO-HCN-0001", savedVersion("SO-HCN-0001"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
+        verify(inventoryClient, never()).confirmReservation(anyLong(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("예약이 이미 확정됐으면(409) 그 오류를 반환하고 취소 시작 기록을 지워 다시 출고할 수 있다")
+    void hqCancel_reservationConfirmed() throws Exception {
+        willThrow(new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS))
                 .given(inventoryClient).cancelReservation(anyLong());
 
         hqCancel("SO-HCN-0001", 0, "취소")
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value(errorCode));
+                .andExpect(jsonPath("$.error.code").value("SALES_ORDER_INVALID_STATUS"));
 
         assertThat(savedRow("SO-HCN-0001"))
                 .containsEntry("status", "APPROVED")
                 .containsEntry("cancelled_by", null)
                 .containsEntry("cancel_reason", null)
                 .containsEntry("cancelled_by_side", null);
-        long version = savedVersion("SO-HCN-0001");
-        ship("SO-HCN-0001", version)
+        mockMvc.perform(get(URL + "/SO-HCN-0001"))
+                .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.hqCancelStarted").value(false));
+        ship("SO-HCN-0001", savedVersion("SO-HCN-0001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"));
     }
@@ -255,6 +279,7 @@ class SalesOrderHqCancelIntegrationTest {
                 .andExpect(jsonPath("$.error.code").value("INVENTORY_SERVICE_UNAVAILABLE"));
         mockMvc.perform(get(URL + "/SO-HCN-0001"))
                 .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.hqCancelStarted").value(true))
                 .andExpect(jsonPath("$.data.cancelledBy").doesNotExist())
                 .andExpect(jsonPath("$.data.cancelReason").doesNotExist())
                 .andExpect(jsonPath("$.data.cancelledBySide").doesNotExist());
@@ -365,7 +390,8 @@ class SalesOrderHqCancelIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.data.cancelledBy").value("BR001"))
-                .andExpect(jsonPath("$.data.cancelledBySide").value("BRANCH"));
+                .andExpect(jsonPath("$.data.cancelledBySide").value("BRANCH"))
+                .andExpect(jsonPath("$.data.hqCancelStarted").value(false));
 
         verifyNoInteractions(inventoryClient);
         assertThat(savedRow("SO-HCN-0003")).containsEntry("cancelled_by_side", "BRANCH");
