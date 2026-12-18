@@ -101,6 +101,12 @@ ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS reject_reason VARCHAR(200);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by VARCHAR(40);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_by_name VARCHAR(100);
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMP;
+-- 출고 입력값: 실제 출고한 날, 송장번호, 출고 메모 (처음 출고를 누를 때 채운다)
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS shipped_date DATE;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS tracking_number VARCHAR(50);
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS ship_memo VARCHAR(500);
+-- 출고 일자를 받기 전에 출고된 요청서는 출고 시각의 날짜로 채운다
+UPDATE sales_orders SET shipped_date = shipped_at::date WHERE shipped_date IS NULL AND shipped_at IS NOT NULL;
 
 -- 지점 도착 확인 정보 (도착 확인 전에는 비어 있음)
 ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS received_by VARCHAR(40);

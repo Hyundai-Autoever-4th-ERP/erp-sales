@@ -297,7 +297,7 @@ public class SalesOrderService {
     // 처음 출고를 누른 사람·시각을 먼저 저장하고 Inventory에는 매번 그 사람으로 확정을 요청한다
     // 출고 대기에서는 출고 말고 갈 상태가 없어 중간 상태 없이 APPROVED로 두고 다시 출고하면 된다
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, AuthUser user) {
+    public SalesOrderDetailResponse shipSalesOrder(String soNumber, Long version, ShippingInfo shipping, AuthUser user) {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
 
         // 1. 처음 출고하는 사람·시각을 저장하고, Inventory에 보낼 예약 ID와 출고자를 꺼내 둔다
@@ -317,7 +317,8 @@ public class SalesOrderService {
                 throw new BusinessException(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
             }
 
-            salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)));
+            salesOrder.startShipping(user.employeeNumber(), user.name(), LocalDateTime.now(clock.withZone(BUSINESS_ZONE)),
+                    shipping);
             salesOrderRepository.flush();
             return new ShippingAttempt(salesOrder.getReservationId(), salesOrder.getShippedBy(),
                     salesOrder.getShippedByName());

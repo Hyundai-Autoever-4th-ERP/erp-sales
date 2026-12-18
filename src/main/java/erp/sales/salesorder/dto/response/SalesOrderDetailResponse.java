@@ -64,6 +64,12 @@ public record SalesOrderDetailResponse(
         String shippedByName,
         @Schema(description = "출고 시각 (처음 출고를 누른 시각, 출고 전에는 null)", example = "2026-12-12T09:00:00", nullable = true)
         LocalDateTime shippedAt,
+        @Schema(description = "출고 일자 (출고할 때 입력한 실제 출고한 날, 출고 전에는 null)", example = "2026-12-12", nullable = true)
+        LocalDate shippedDate,
+        @Schema(description = "송장번호 (출고할 때 입력, 없거나 출고 전에는 null)", example = "6123-4567-8901", nullable = true)
+        String trackingNumber,
+        @Schema(description = "출고 메모 (출고할 때 입력, 없거나 출고 전에는 null)", example = "오후 자체 트럭 배송", nullable = true)
+        String shipMemo,
         @Schema(description = "수령자 사번 (지점에서 처음 도착 확인을 누른 사람, 도착 전에는 null)", example = "BR001", nullable = true)
         String receivedBy,
         @Schema(description = "수령자 이름 (도착 확인 시점 이름, 도착 전에는 null)", example = "이상철", nullable = true)
@@ -120,6 +126,9 @@ public record SalesOrderDetailResponse(
                         shipped ? salesOrder.getShippedBy() : null,
                         shipped ? salesOrder.getShippedByName() : null,
                         shipped ? salesOrder.getShippedAt() : null,
+                        shipped ? salesOrder.getShippedDate() : null,
+                        shipped ? salesOrder.getTrackingNumber() : null,
+                        shipped ? salesOrder.getShipMemo() : null,
                         received ? salesOrder.getReceivedBy() : null,
                         received ? salesOrder.getReceivedByName() : null,
                         received ? salesOrder.getReceivedAt() : null,
