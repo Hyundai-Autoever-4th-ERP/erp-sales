@@ -96,18 +96,43 @@ class SalesOrderShipIntegrationTest {
     @Test
     @DisplayName("본사 직원이 승인된 요청서를 출고하면 재고 예약을 확정하고 SHIPPED가 되며 출고자·시각이 남는다")
     void ship() throws Exception {
-        ship("SO-SHP-0001", 0)
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s", "trackingNumber": " 6123-4567-8901 ", "shipMemo": "오후 자체 트럭 배송"}"""
+                .formatted(TODAY.minusDays(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"))
                 .andExpect(jsonPath("$.data.fromWarehouseCode").value("WH-HQ-001"))
                 .andExpect(jsonPath("$.data.shippedBy").value("HQ002"))
                 .andExpect(jsonPath("$.data.shippedByName").value("박철수"))
-                .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()));
+                .andExpect(jsonPath("$.data.shippedAt").value(NOW.toString()))
+                .andExpect(jsonPath("$.data.shippedDate").value(TODAY.minusDays(1).toString()))
+                .andExpect(jsonPath("$.data.trackingNumber").value("6123-4567-8901"))
+                .andExpect(jsonPath("$.data.shipMemo").value("오후 자체 트럭 배송"));
 
         verify(inventoryClient).confirmReservation(7L, "HQ002", "박철수");
         Map<String, Object> row = savedRow("SO-SHP-0001");
         assertThat(row).containsEntry("status", "SHIPPED").containsEntry("shipped_by", "HQ002");
         assertThat(row.get("shipped_at")).isNotNull();
+        assertThat(savedShipping("SO-SHP-0001"))
+                .containsEntry("shipped_date", TODAY.minusDays(1).toString())
+                .containsEntry("tracking_number", "6123-4567-8901")
+                .containsEntry("ship_memo", "오후 자체 트럭 배송");
+    }
+
+    @Test
+    @DisplayName("송장번호·출고 메모를 비워 출고하면 null로 저장되고 상세에도 null로 담긴다")
+    void ship_withoutOptionalFields() throws Exception {
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s", "trackingNumber": "  ", "shipMemo": ""}""".formatted(TODAY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.shippedDate").value(TODAY.toString()))
+                .andExpect(jsonPath("$.data.trackingNumber").doesNotExist())
+                .andExpect(jsonPath("$.data.shipMemo").doesNotExist());
+
+        assertThat(savedShipping("SO-SHP-0001"))
+                .containsEntry("shipped_date", TODAY.toString())
+                .containsEntry("tracking_number", null)
+                .containsEntry("ship_memo", null);
     }
 
     @Test
@@ -132,8 +157,7 @@ class SalesOrderShipIntegrationTest {
         mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(role))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(body(0)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"))
                 .andExpect(jsonPath("$.data.shippedBy").value("HQ002"));
@@ -149,8 +173,7 @@ class SalesOrderShipIntegrationTest {
         mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
                         .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(role))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(body(0)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
 
@@ -194,13 +217,53 @@ class SalesOrderShipIntegrationTest {
     @Test
     @DisplayName("version을 보내지 않으면 400을 반환한다")
     void ship_missingVersion() throws Exception {
-        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
+        ship("SO-SHP-0001", """
+                {"shippedDate": "%s"}""".formatted(TODAY))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
 
         verifyNoInteractions(inventoryClient);
+    }
+
+    @Test
+    @DisplayName("출고 일자를 보내지 않으면 400이고 재고를 건드리지 않는다")
+    void ship_missingShippedDate() throws Exception {
+        ship("SO-SHP-0001", """
+                {"version": 0}""")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(inventoryClient);
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED").containsEntry("shipped_by", null);
+    }
+
+    @Test
+    @DisplayName("출고 일자가 오늘(한국 시간)보다 뒤면 400이고 출고를 시작하지 않는다")
+    void ship_futureShippedDate() throws Exception {
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s"}""".formatted(TODAY.plusDays(1)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(inventoryClient);
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED").containsEntry("shipped_by", null);
+        assertThat(savedVersion("SO-SHP-0001")).isZero();
+    }
+
+    @Test
+    @DisplayName("송장번호가 50자, 출고 메모가 500자를 넘으면 400이고 재고를 건드리지 않는다")
+    void ship_tooLong() throws Exception {
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s", "trackingNumber": "%s"}""".formatted(TODAY, "1".repeat(51)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s", "shipMemo": "%s"}""".formatted(TODAY, "가".repeat(501)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(inventoryClient);
+        assertThat(savedRow("SO-SHP-0001")).containsEntry("status", "APPROVED");
     }
 
     @Test
@@ -246,8 +309,7 @@ class SalesOrderShipIntegrationTest {
         mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
                         .header(HttpHeaders.AUTHORIZATION, otherStaff())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(body(0)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"))
                 .andExpect(jsonPath("$.data.shippedBy").value("HQ002"))
@@ -257,6 +319,41 @@ class SalesOrderShipIntegrationTest {
         verify(inventoryClient, times(2)).confirmReservation(7L, "HQ002", "박철수");
         verify(inventoryClient, never()).confirmReservation(eq(7L), eq("HQ004"), any());
         verify(inventoryClient, never()).confirmReservation(anyLong(), anyString(), eq("김재고"));
+    }
+
+    @Test
+    @DisplayName("재고 확정 응답을 받지 못해 다른 값으로 다시 출고해도 처음 입력한 출고 일자·송장번호·메모가 남는다")
+    void ship_retryWithOtherValues_keepsFirstValues() throws Exception {
+        willThrow(new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE))
+                .willDoNothing()
+                .given(inventoryClient).confirmReservation(anyLong(), anyString(), any());
+
+        ship("SO-SHP-0001", """
+                {"version": 0, "shippedDate": "%s", "trackingNumber": "6123-4567-8901", "shipMemo": "첫 메모"}"""
+                .formatted(TODAY))
+                .andExpect(status().isServiceUnavailable());
+        mockMvc.perform(get(URL + "/SO-SHP-0001"))
+                .andExpect(jsonPath("$.data.status").value("APPROVED"))
+                .andExpect(jsonPath("$.data.shippedDate").doesNotExist())
+                .andExpect(jsonPath("$.data.trackingNumber").doesNotExist());
+
+        mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
+                        .header(HttpHeaders.AUTHORIZATION, otherStaff())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"version": 1, "shippedDate": "%s", "trackingNumber": "9999-0000-1111", "shipMemo": "다른 메모"}"""
+                                .formatted(TODAY.minusDays(1))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SHIPPED"))
+                .andExpect(jsonPath("$.data.shippedBy").value("HQ002"))
+                .andExpect(jsonPath("$.data.shippedDate").value(TODAY.toString()))
+                .andExpect(jsonPath("$.data.trackingNumber").value("6123-4567-8901"))
+                .andExpect(jsonPath("$.data.shipMemo").value("첫 메모"));
+
+        assertThat(savedShipping("SO-SHP-0001"))
+                .containsEntry("shipped_date", TODAY.toString())
+                .containsEntry("tracking_number", "6123-4567-8901")
+                .containsEntry("ship_memo", "첫 메모");
     }
 
     @ParameterizedTest
@@ -317,8 +414,7 @@ class SalesOrderShipIntegrationTest {
         mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
                         .header(HttpHeaders.AUTHORIZATION, otherStaff())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"version": 0}"""))
+                        .content(body(0)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SHIPPED"));
         secondDone.countDown();
@@ -348,10 +444,25 @@ class SalesOrderShipIntegrationTest {
     }
 
     private ResultActions ship(String soNumber, long version) throws Exception {
+        return ship(soNumber, body(version));
+    }
+
+    private ResultActions ship(String soNumber, String body) throws Exception {
         return mockMvc.perform(post(URL + "/" + soNumber + "/ship")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                        {"version": %d}""".formatted(version)));
+                .content(body));
+    }
+
+    private static String body(long version) {
+        return """
+                {"version": %d, "shippedDate": "%s"}""".formatted(version, TODAY);
+    }
+
+    private Map<String, Object> savedShipping(String soNumber) {
+        return jdbcTemplate.queryForMap("""
+                select shipped_date::text as shipped_date, tracking_number, ship_memo
+                from sales_orders where so_number = ?
+                """, soNumber);
     }
 
     private MockHttpServletResponse shipResponse(String authorization) {
@@ -359,8 +470,7 @@ class SalesOrderShipIntegrationTest {
             return mockMvc.perform(post(URL + "/SO-SHP-0001/ship")
                             .header(HttpHeaders.AUTHORIZATION, authorization)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("""
-                                    {"version": 0}"""))
+                            .content(body(0)))
                     .andReturn().getResponse();
         } catch (Exception e) {
             throw new IllegalStateException(e);
