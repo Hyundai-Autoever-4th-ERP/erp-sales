@@ -85,6 +85,11 @@ public class SalesOrder {
 
     private String cancelReason;
 
+    // 취소한 쪽 (지점 취소 BRANCH, 본사 취소 HQ, 취소 전에는 null)
+    // 본사 취소는 재고 해제 결과를 기다리는 동안(APPROVED)에도 HQ로 남아 있어 출고를 막는다
+    @Enumerated(EnumType.STRING)
+    private SalesOrderCancelSide cancelledBySide;
+
     // 승인자 사번, 승인 시점 이름, 승인 시각 (승인 전에는 null)
     private String approvedBy;
 
@@ -239,6 +244,7 @@ public class SalesOrder {
         this.cancelledByName = cancelledByName;
         this.cancelledAt = cancelledAt;
         this.cancelReason = cancelReason;
+        this.cancelledBySide = SalesOrderCancelSide.BRANCH;
     }
 
     // 승인 시작: 승인 대기(REQUESTED) → 승인 처리 중(APPROVING), 재고를 잡을 본사 창고를 정하고 시도 기록을 새로 시작한다
@@ -317,6 +323,10 @@ public class SalesOrder {
     // 이미 출고를 시작했으면 처음 사람·시각을 그대로 둔다 (재고 확정 결과를 몰라 다른 직원이 다시 출고할 때)
     public void startShipping(String shippedBy, String shippedByName, LocalDateTime shippedAt, ShippingInfo shipping) {
         requireStatus(SalesOrderStatus.APPROVED);
+        // 본사 취소를 시작한 요청서는 재고 예약이 풀렸을 수 있어서 출고할 수 없다
+        if (isHqCancelStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
         validateShipping(shipping, shippedAt.toLocalDate());
         if (this.shippedBy != null) {
             return;
@@ -361,6 +371,52 @@ public class SalesOrder {
             throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
         }
         this.status = SalesOrderStatus.SHIPPED;
+    }
+
+    // 본사 취소 시작: 승인(APPROVED) 상태에서 처음 본사 취소를 누른 사람·시각·사유를 남긴다
+    // 이미 시작했으면 처음 사람·시각·사유를 그대로 둔다 (재고 해제 결과를 몰라 다른 직원이 다시 취소할 때)
+    // 출고를 시작한 요청서는 재고가 이미 빠졌을 수 있어서 취소할 수 없다
+    public void startHqCancel(String cancelledBy, String cancelledByName, LocalDateTime cancelledAt, String cancelReason) {
+        if (cancelReason == null || cancelReason.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (isShippingStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        if (isHqCancelStarted()) {
+            return;
+        }
+        this.cancelledBy = cancelledBy;
+        this.cancelledByName = cancelledByName;
+        this.cancelledAt = cancelledAt;
+        this.cancelReason = cancelReason;
+        this.cancelledBySide = SalesOrderCancelSide.HQ;
+    }
+
+    // 본사 취소 시작 기록 지우기: Inventory가 예약 해제를 거절하면(예약 없음·이미 출고에 쓰임) 풀린 재고가 없으므로
+    // 시작 기록을 지워 다시 출고하거나 취소할 수 있게 되돌린다
+    public void abortHqCancel() {
+        requireStatus(SalesOrderStatus.APPROVED);
+        this.cancelledBy = null;
+        this.cancelledByName = null;
+        this.cancelledAt = null;
+        this.cancelReason = null;
+        this.cancelledBySide = null;
+    }
+
+    // 이미 본사 취소를 시작했는지 (처음 본사 취소자가 남아 있는지)
+    public boolean isHqCancelStarted() {
+        return cancelledBySide == SalesOrderCancelSide.HQ;
+    }
+
+    // 본사 취소: 승인(APPROVED) → 취소(CANCELLED). 취소자·시각·사유는 본사 취소를 시작할 때 남긴 값
+    public void hqCancel() {
+        requireStatus(SalesOrderStatus.APPROVED);
+        if (!isHqCancelStarted()) {
+            throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        }
+        this.status = SalesOrderStatus.CANCELLED;
     }
 
     // 도착 확인 시작: 출고(SHIPPED) 상태에서 처음 도착 확인을 누른 사람·시각을 남긴다

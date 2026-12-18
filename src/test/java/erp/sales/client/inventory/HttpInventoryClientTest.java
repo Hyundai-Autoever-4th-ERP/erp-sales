@@ -43,6 +43,9 @@ class HttpInventoryClientTest {
     AtomicReference<String> confirmBody = new AtomicReference<>("");
     AtomicReference<String> receivedConfirmPath = new AtomicReference<>();
     AtomicReference<String> receivedConfirm = new AtomicReference<>();
+    AtomicInteger cancelStatus = new AtomicInteger(200);
+    AtomicReference<String> cancelBody = new AtomicReference<>("");
+    AtomicReference<String> receivedCancelPath = new AtomicReference<>();
     AtomicInteger arrivalStatus = new AtomicInteger(201);
     AtomicReference<String> arrivalBody = new AtomicReference<>("");
     AtomicReference<String> receivedArrivalPath = new AtomicReference<>();
@@ -60,6 +63,11 @@ class HttpInventoryClientTest {
                 receivedConfirmPath.set(exchange.getRequestURI().getPath());
                 receivedConfirm.set(body);
                 respond(exchange, confirmStatus.get(), confirmBody.get());
+                return;
+            }
+            if (exchange.getRequestURI().getPath().endsWith("/cancel")) {
+                receivedCancelPath.set(exchange.getRequestURI().getPath());
+                respond(exchange, cancelStatus.get(), cancelBody.get());
                 return;
             }
             receivedReservation.set(body);
@@ -249,6 +257,51 @@ class HttpInventoryClientTest {
                     .isInstanceOf(BusinessException.class)
                     .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
         }
+    }
+
+    @Test
+    @DisplayName("예약 해제 200이면 성공으로 보고 예약 ID 경로로 요청한다")
+    void cancelReservation() {
+        cancelBody.set(reservationResponse(7L, "CANCELED"));
+
+        inventoryClient.cancelReservation(7L);
+
+        assertThat(receivedCancelPath.get()).isEqualTo("/internal/inventory/reservations/7/cancel");
+    }
+
+    @Test
+    @DisplayName("예약 없음(404)은 409 예약 없음, 이미 확정된 예약(409)은 409 상태 오류")
+    void cancelReservation_rejected() {
+        cancelStatus.set(404);
+        cancelBody.set(errorResponse("RESERVATION_NOT_FOUND"));
+        assertThatThrownBy(() -> inventoryClient.cancelReservation(7L))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_RESERVATION_INVALID);
+
+        cancelStatus.set(409);
+        cancelBody.set(errorResponse("INVALID_RESERVATION_STATUS"));
+        assertThatThrownBy(() -> inventoryClient.cancelReservation(7L))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.SALES_ORDER_INVALID_STATUS);
+    }
+
+    @Test
+    @DisplayName("200이 아닌 그 밖의 응답(201, 코드 없는 404·409, 500)과 연결 실패는 결과를 모르는 것으로 보고 503")
+    void cancelReservation_unknownResult() {
+        List<Integer> statuses = List.of(201, 404, 409, 500);
+        for (int status : statuses) {
+            cancelStatus.set(status);
+            cancelBody.set("");
+
+            assertThatThrownBy(() -> inventoryClient.cancelReservation(7L))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+
+        server.stop(0);
+        assertThatThrownBy(() -> inventoryClient.cancelReservation(7L))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
     }
 
     @Test

@@ -30,6 +30,10 @@ public class FixedInventoryClient implements InventoryClient {
     }
 
     @Override
+    public void cancelReservation(Long reservationId) {
+    }
+
+    @Override
     public void receiveAtBranch(String referenceNo, String receivingWarehouseCode, String performedBy,
                                 String performedByName, List<ReceivedItem> items) {
     }
