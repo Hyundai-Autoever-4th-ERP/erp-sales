@@ -98,6 +98,13 @@ public class SalesOrderController implements SalesOrderApi {
         return ApiResult.success(salesOrderService.rejectSalesOrder(soNumber, request.reason(), user));
     }
 
+    // 본사 취소 → 관리자·본사 매니저만, 승인(APPROVED)된 출고 전 요청서만, 사유 필수, 본사 창고 재고 예약 해제
+    @Override
+    public ApiResult<SalesOrderDetailResponse> hqCancelSalesOrder(
+            AuthUser user, String soNumber, SalesOrderCancelRequest request) {
+        return ApiResult.success(salesOrderService.hqCancelSalesOrder(soNumber, request.version(), request.reason(), user));
+    }
+
     // 출고 → 관리자·본사 매니저·본사 직원만, 승인(APPROVED) 요청서만, 본사 창고 재고 차감
     @Override
     public ApiResult<SalesOrderDetailResponse> shipSalesOrder(

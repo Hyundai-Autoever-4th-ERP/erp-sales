@@ -297,6 +297,7 @@ class SalesOrderTest {
         assertThat(salesOrder.getCancelledByName()).isEqualTo("김지점");
         assertThat(salesOrder.getCancelledAt()).isEqualTo(cancelledAt);
         assertThat(salesOrder.getCancelReason()).isEqualTo("중복 요청");
+        assertThat(salesOrder.getCancelledBySide()).isEqualTo(SalesOrderCancelSide.BRANCH);
     }
 
     @ParameterizedTest
@@ -910,6 +911,133 @@ class SalesOrderTest {
             assertThat(salesOrder.getReceiveDiscrepancyReason()).isEqualTo(ArrivalDiscrepancyReason.DAMAGED);
             assertThat(salesOrder.getReceiveMemo()).isEqualTo("포장 찢어짐");
         }
+    }
+
+    @Test
+    @DisplayName("승인된 요청서를 본사가 취소하면 CANCELLED가 되고 처음 취소한 사람·시각·사유와 본사 취소가 남는다")
+    void hqCancel() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        LocalDateTime cancelledAt = NOW.plusHours(2);
+
+        salesOrder.startHqCancel("HQ001", "김영희", cancelledAt, "지점 요청으로 출고 전 취소");
+        salesOrder.hqCancel();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.CANCELLED);
+        assertThat(salesOrder.getCancelledBy()).isEqualTo("HQ001");
+        assertThat(salesOrder.getCancelledByName()).isEqualTo("김영희");
+        assertThat(salesOrder.getCancelledAt()).isEqualTo(cancelledAt);
+        assertThat(salesOrder.getCancelReason()).isEqualTo("지점 요청으로 출고 전 취소");
+        assertThat(salesOrder.getCancelledBySide()).isEqualTo(SalesOrderCancelSide.HQ);
+        assertThat(salesOrder.getReservationId()).isEqualTo(7L);
+    }
+
+    @Test
+    @DisplayName("이미 본사 취소를 시작했으면 다른 직원이 다시 시작해도 처음 취소자·시각·사유가 남는다")
+    void startHqCancel_again() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startHqCancel("HQ001", "김영희", NOW, "첫 사유");
+
+        salesOrder.startHqCancel("ADMIN", "관리자", NOW.plusMinutes(5), "다른 사유");
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(salesOrder.isHqCancelStarted()).isTrue();
+        assertThat(salesOrder.getCancelledBy()).isEqualTo("HQ001");
+        assertThat(salesOrder.getCancelledByName()).isEqualTo("김영희");
+        assertThat(salesOrder.getCancelledAt()).isEqualTo(NOW);
+        assertThat(salesOrder.getCancelReason()).isEqualTo("첫 사유");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  "})
+    @DisplayName("본사 취소 사유가 비어 있으면 본사 취소를 시작할 수 없다")
+    void startHqCancel_blankReason(String reason) {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+
+        assertError(() -> salesOrder.startHqCancel("HQ001", "김영희", NOW, reason), ErrorCode.INVALID_REQUEST);
+        assertThat(salesOrder.isHqCancelStarted()).isFalse();
+    }
+
+    @Test
+    @DisplayName("승인 대기·승인 처리 중·출고·지점 취소된 요청서는 본사 취소를 시작할 수 없다")
+    void startHqCancel_notApproved() {
+        SalesOrder requested = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        SalesOrder approving = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        approving.startApproving("WH-HQ-001");
+        SalesOrder shipped = shipped(approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)))));
+        SalesOrder cancelled = request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1)));
+        cancelled.cancel("BR001", "이상철", NOW, "중복 요청");
+
+        for (SalesOrder salesOrder : List.of(requested, approving, shipped, cancelled)) {
+            SalesOrderStatus before = salesOrder.getStatus();
+            assertError(() -> salesOrder.startHqCancel("HQ001", "김영희", NOW, "취소"),
+                    ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertError(salesOrder::hqCancel, ErrorCode.SALES_ORDER_INVALID_STATUS);
+            assertThat(salesOrder.getStatus()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    @DisplayName("출고를 시작한 요청서는 본사 취소를 시작할 수 없다")
+    void startHqCancel_shippingStarted() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startShipping("HQ003", "최민수", NOW, shipping());
+
+        assertError(() -> salesOrder.startHqCancel("HQ001", "김영희", NOW, "취소"), ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.isHqCancelStarted()).isFalse();
+        assertThat(salesOrder.getCancelledBy()).isNull();
+    }
+
+    @Test
+    @DisplayName("본사 취소를 시작한 요청서는 출고를 시작할 수 없다")
+    void startShipping_hqCancelStarted() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startHqCancel("HQ001", "김영희", NOW, "취소");
+
+        assertError(() -> salesOrder.startShipping("HQ003", "최민수", NOW, shipping()),
+                ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.isShippingStarted()).isFalse();
+    }
+
+    @Test
+    @DisplayName("본사 취소를 시작하지 않은 요청서는 바로 본사 취소를 끝낼 수 없다")
+    void hqCancel_notStarted() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+
+        assertError(salesOrder::hqCancel, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+    }
+
+    @Test
+    @DisplayName("본사 취소 시작 기록을 지우면 취소 정보가 비워지고 다시 출고할 수 있다")
+    void abortHqCancel() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startHqCancel("HQ001", "김영희", NOW, "취소");
+
+        salesOrder.abortHqCancel();
+
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.APPROVED);
+        assertThat(salesOrder.isHqCancelStarted()).isFalse();
+        assertThat(salesOrder.getCancelledBy()).isNull();
+        assertThat(salesOrder.getCancelledByName()).isNull();
+        assertThat(salesOrder.getCancelledAt()).isNull();
+        assertThat(salesOrder.getCancelReason()).isNull();
+        assertThat(salesOrder.getCancelledBySide()).isNull();
+
+        salesOrder.startShipping("HQ003", "최민수", NOW, shipping());
+        salesOrder.ship();
+        assertThat(salesOrder.getStatus()).isEqualTo(SalesOrderStatus.SHIPPED);
+    }
+
+    @Test
+    @DisplayName("출고 대기가 아닌 요청서는 본사 취소 시작 기록을 지울 수 없다")
+    void abortHqCancel_notApproved() {
+        SalesOrder salesOrder = approved(request(List.of(line("OIL-FLT-001", "오일필터", "3200", 1))));
+        salesOrder.startHqCancel("HQ001", "김영희", NOW, "취소");
+        salesOrder.hqCancel();
+
+        assertError(salesOrder::abortHqCancel, ErrorCode.SALES_ORDER_INVALID_STATUS);
+        assertThat(salesOrder.getCancelledBySide()).isEqualTo(SalesOrderCancelSide.HQ);
     }
 
     private SalesOrder request(List<RequestLine> lines) {
