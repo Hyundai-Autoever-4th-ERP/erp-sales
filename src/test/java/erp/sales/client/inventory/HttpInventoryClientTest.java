@@ -22,20 +22,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class HttpInventoryClientTest {
 
-    private static final String WAREHOUSES = """
-            {"success": true, "data": [
-              {"id": 1, "code": "WH-HQ-001", "name": "본사 창고", "type": "HQ", "address": "서울", "supplyWarehouseCode": null, "active": true},
-              {"id": 2, "code": "WH-HQ-002", "name": "본사 창고 2", "type": "HQ", "address": "부산", "supplyWarehouseCode": null, "active": false},
-              {"id": 3, "code": "WH-BR-001", "name": "강남 지점", "type": "BRANCH", "address": "서울", "supplyWarehouseCode": "WH-HQ-001", "active": true},
-              {"id": 4, "code": "WH-BR-002", "name": "해운대 지점", "type": "BRANCH", "address": "부산", "supplyWarehouseCode": "WH-HQ-002", "active": true},
-              {"id": 5, "code": "WH-BR-003", "name": "폐점 지점", "type": "BRANCH", "address": "대구", "supplyWarehouseCode": "WH-HQ-001", "active": false}
-            ], "error": null}
-            """;
-
     HttpServer server;
     HttpInventoryClient inventoryClient;
     AtomicInteger warehouseStatus = new AtomicInteger(200);
-    AtomicReference<String> warehouseBody = new AtomicReference<>(WAREHOUSES);
+    AtomicReference<String> warehouseBody = new AtomicReference<>("{\"success\":true,\"data\":\"WH-HQ-001\"}");
     AtomicInteger reservationStatus = new AtomicInteger(201);
     AtomicReference<String> reservationBody = new AtomicReference<>("");
     AtomicReference<String> receivedReservation = new AtomicReference<>();
@@ -54,7 +44,11 @@ class HttpInventoryClientTest {
     @BeforeEach
     void setUp() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/inventory/warehouses", exchange -> {
+        server.createContext("/internal/inventory/supply-warehouse", exchange -> {
+            if (!"branchCode=WH-BR-001".equals(exchange.getRequestURI().getQuery())) {
+                respond(exchange, 404, errorResponse("WAREHOUSE_NOT_FOUND"));
+                return;
+            }
             respond(exchange, warehouseStatus.get(), warehouseBody.get());
         });
         server.createContext("/internal/inventory/reservations", exchange -> {
@@ -104,7 +98,19 @@ class HttpInventoryClientTest {
     }
 
     @Test
-    @DisplayName("창고 조회가 200이 아니면 503")
+    @DisplayName("내부 경로가 없거나 성공 응답에 창고 코드가 없으면 503")
+    void supplyWarehouseUnavailable() {
+        for (int status : List.of(404, 200)) {
+            warehouseStatus.set(status);
+            warehouseBody.set("{\"success\":true,\"data\":null}");
+            assertThatThrownBy(() -> inventoryClient.findSupplyWarehouseCode("WH-BR-001"))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+        }
+    }
+
+    @Test
+    @DisplayName("창고 조회가 500이면 503")
     void findSupplyWarehouseCode_notOk() {
         warehouseStatus.set(500);
         warehouseBody.set("{\"success\": false}");
