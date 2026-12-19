@@ -192,6 +192,28 @@ class SalesOrderApiIntegrationTest {
     }
 
     @Test
+    @DisplayName("주문을 저장한 트랜잭션이 끝나기 전에는 다른 연결이 같은 연도 번호를 발급할 수 없다")
+    void numberLockIsScopedToYearAndTransaction() throws Exception {
+        String body = createBody(oneLine("OIL-FLT-001"));
+
+        String number = createAndReadSoNumber(body);
+        int orderYear = Integer.parseInt(number.split("-")[1]);
+        try (var connection = jdbcTemplate.getDataSource().getConnection();
+             var statement = connection.prepareStatement("SELECT pg_try_advisory_xact_lock(21327, ?)")) {
+            statement.setInt(1, orderYear);
+            try (var sameYear = statement.executeQuery()) {
+                assertThat(sameYear.next()).isTrue();
+                assertThat(sameYear.getBoolean(1)).isFalse();
+            }
+            statement.setInt(1, orderYear + 1);
+            try (var nextYear = statement.executeQuery()) {
+                assertThat(nextYear.next()).isTrue();
+                assertThat(nextYear.getBoolean(1)).isTrue();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("요청 번호는 올해 마지막 번호 다음 순번이다")
     void create_nextSoNumber() throws Exception {
         String body = createBody(oneLine("OIL-FLT-001"));

@@ -770,6 +770,7 @@ public class SalesOrderService {
     // 다음 요청 번호 (해당 연도 가장 큰 순번 + 1)
     private String nextSoNumber(int year) {
         String prefix = "SO-" + year + "-";
+        salesOrderRepository.lockNumberYear(year);
         int next = salesOrderRepository.findMaxSoSequence(prefix + "%", prefix.length() + 1)
                 .orElse(0) + 1;
         return String.format(SO_NUMBER_FORMAT, year, next);
