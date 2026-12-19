@@ -5,24 +5,17 @@ import erp.sales.common.error.BusinessException;
 import erp.sales.common.error.ErrorCode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 // Inventory 서비스의 창고 조회, 재고 예약·확정, 지점 입고 API 호출
 // local·test 프로필에서는 FixedInventoryClient를 쓴다
@@ -57,21 +50,27 @@ public class HttpInventoryClient implements InventoryClient {
         this.restClient = builder.baseUrl(baseUrl).requestFactory(requestFactory).build();
     }
 
-    // GET /api/inventory/warehouses 에서 지점 창고의 공급 본사 창고를 찾는다
-    // 지점이 없거나 사용 중이 아니거나, 공급 창고가 없거나 사용 중이 아니면 409, 조회 실패·타임아웃은 503
     @Override
     public String findSupplyWarehouseCode(String branchWarehouseCode) {
-        Map<String, WarehouseRow> warehouses = fetchWarehouses().stream()
-                .collect(Collectors.toMap(WarehouseRow::code, Function.identity(), (first, second) -> first));
-        WarehouseRow branch = warehouses.get(branchWarehouseCode);
-        if (branch == null || !branch.active() || branch.supplyWarehouseCode() == null) {
-            throw new BusinessException(ErrorCode.INVALID_SUPPLY_WAREHOUSE);
+        try {
+            SupplyResponse response = restClient.get()
+                    .uri("/internal/inventory/supply-warehouse?branchCode={code}", branchWarehouseCode)
+                    .retrieve()
+                    .onStatus(status -> status.value() != 200, (request, errorResponse) -> {
+                        String body = new String(errorResponse.getBody().readAllBytes(), StandardCharsets.UTF_8);
+                        if (errorResponse.getStatusCode().value() == 404 && body.contains("WAREHOUSE_NOT_FOUND")) {
+                            throw new BusinessException(ErrorCode.INVALID_SUPPLY_WAREHOUSE);
+                        }
+                        throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+                    })
+                    .body(SupplyResponse.class);
+            if (response == null || !response.success() || response.data() == null || response.data().isBlank()) {
+                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
+            }
+            return response.data();
+        } catch (RestClientException e) {
+            throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
         }
-        WarehouseRow supply = warehouses.get(branch.supplyWarehouseCode());
-        if (supply == null || !supply.active()) {
-            throw new BusinessException(ErrorCode.INVALID_SUPPLY_WAREHOUSE);
-        }
-        return supply.code();
     }
 
     // POST /internal/inventory/reservations (201 처음 예약, 200 이미 예약된 번호 → 응답의 예약 상태가 RESERVED면 성공, 응답의 reservationId)
@@ -193,37 +192,9 @@ public class HttpInventoryClient implements InventoryClient {
         }
     }
 
-    // 창고 목록 조회 (200만 성공, 그 밖의 응답·타임아웃·연결 실패는 503)
-    private List<WarehouseRow> fetchWarehouses() {
-        try {
-            WarehouseListResponse response = restClient.get()
-                    .uri("/api/inventory/warehouses")
-                    .headers(headers -> currentAuthorization().ifPresent(value -> headers.set(HttpHeaders.AUTHORIZATION, value)))
-                    .retrieve()
-                    .onStatus(status -> status.value() != 200, (request, errorResponse) -> {
-                        throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
-                    })
-                    .body(WarehouseListResponse.class);
-            if (response == null || response.data() == null) {
-                throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
-            }
-            return response.data();
-        } catch (RestClientException e) {
-            throw new BusinessException(ErrorCode.INVENTORY_SERVICE_UNAVAILABLE);
-        }
-    }
-
     // Inventory 예약 API가 약속한 성공 응답 (201 처음 예약, 200 이미 예약된 번호)
     private static boolean isSuccess(HttpStatusCode status) {
         return status.value() == 200 || status.value() == 201;
-    }
-
-    // 지금 처리 중인 요청의 Authorization 헤더가 있으면 그대로 전달한다 (창고 조회는 Inventory가 토큰을 요구하지 않는다)
-    private Optional<String> currentAuthorization() {
-        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes) {
-            return Optional.ofNullable(attributes.getRequest().getHeader(HttpHeaders.AUTHORIZATION));
-        }
-        return Optional.empty();
     }
 
     // Inventory 예약 요청 본문
@@ -249,10 +220,6 @@ public class HttpInventoryClient implements InventoryClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record WarehouseListResponse(List<WarehouseRow> data) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    record WarehouseRow(String code, String supplyWarehouseCode, boolean active) {
+    record SupplyResponse(boolean success, String data) {
     }
 }
