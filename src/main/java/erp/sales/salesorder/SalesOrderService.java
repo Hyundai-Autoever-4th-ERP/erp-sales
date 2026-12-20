@@ -226,17 +226,15 @@ public class SalesOrderService {
 
         // 0. 상태를 확인한다 (승인 대기·승인 처리 중이 아니면 Inventory를 부르기 전에 409)
         //    승인 대기면 재고를 잡을 지점의 공급 본사 창고를 찾고, 승인 처리 중이면 처음 정한 창고를 그대로 쓴다
-        String branchCode = transaction.execute(status -> {
-            SalesOrder salesOrder = findForReview(soNumber);
-            if (salesOrder.getStatus() == SalesOrderStatus.APPROVING) {
-                return null;
-            }
-            if (salesOrder.getStatus() != SalesOrderStatus.REQUESTED) {
-                throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
-            }
-            return salesOrder.getBranchCode();
-        });
-        String supplyWarehouseCode = branchCode == null ? null : inventoryClient.findSupplyWarehouseCode(branchCode);
+        // 창고 확인 중에는 주문을 잠그지 않는다. 상태 변경 직전에 잠금을 얻고 다시 검사한다.
+        SalesOrder preview = salesOrderRepository.findBySoNumber(soNumber)
+                .filter(order -> order.getStatus() != SalesOrderStatus.DRAFT)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_ORDER_NOT_FOUND));
+        String supplyWarehouseCode = switch (preview.getStatus()) {
+            case REQUESTED -> inventoryClient.findSupplyWarehouseCode(preview.getBranchCode());
+            case APPROVING -> null;
+            default -> throw new BusinessException(ErrorCode.SALES_ORDER_INVALID_STATUS);
+        };
 
         // 1. 승인 처리 중으로 바꾸고 결과를 기다리는 시도를 하나 늘린 뒤, Inventory에 보낼 내용을 꺼내 둔다
         ApprovingAttempt attempt = transaction.execute(status -> {
