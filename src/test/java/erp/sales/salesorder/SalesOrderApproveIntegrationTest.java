@@ -102,6 +102,20 @@ class SalesOrderApproveIntegrationTest {
     }
 
     @Test
+    void approve_cancelledDuringSupplyLookup() {
+        given(inventoryClient.findSupplyWarehouseCode("WH-BR-001")).willAnswer(invocation -> {
+            jdbcTemplate.update("update sales_orders set status = 'CANCELLED' where so_number = 'SO-APV-0002'");
+            return "WH-HQ-001";
+        });
+
+        assertThat(approveStatus("SO-APV-0002")).isEqualTo(409);
+        verify(inventoryClient, never()).reserve(anyString(), anyString(), anyString(), anyList());
+        assertThat(jdbcTemplate.queryForObject(
+                "select status from sales_orders where so_number = 'SO-APV-0002'", String.class))
+                .isEqualTo("CANCELLED");
+    }
+
+    @Test
     @DisplayName("승인 대기 요청서를 승인하면 공급 본사 창고에 요청 번호로 재고를 예약하고 APPROVED가 되며 예약 ID가 남는다")
     void approve() throws Exception {
         approve("SO-APV-0002")
